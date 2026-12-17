@@ -67,7 +67,7 @@ func (d Delivery) Temporary() bool { return d.Err != nil && d.Err.Reason.Tempora
 
 // Deliver sends a signed message to the servers of the given recipients
 // (all of m.To when none are given), one request per server, with the
-// whole message and to unchanged ([Delivery], Sending). Recipients of
+// whole message and to unchanged (spec: Delivery, Sending). Recipients of
 // different domains with the same server go in one request.
 func (s *Sender) Deliver(ctx context.Context, m *amx.Message, recipients ...string) []Delivery {
 	if len(recipients) == 0 {
@@ -137,7 +137,7 @@ func (s *Sender) deliver(ctx context.Context, body []byte, version string, recip
 }
 
 // SendStatus reports a delivery status to the server of the sender's
-// domain: POST /status ([Status reports]). The report must be signed.
+// domain: POST /status (spec: Status reports). The report must be signed.
 func (s *Sender) SendStatus(ctx context.Context, r *amx.StatusReport, senderDomain string) *amx.Error {
 	body, err := r.Bytes()
 	if err != nil {
@@ -243,7 +243,7 @@ func RetryAfter(h http.Header, now time.Time) time.Duration {
 	return 0
 }
 
-// Pauses between attempts ([Delivery], Retries): 1, 2, 4, 8, 16 and 32
+// Pauses between attempts (spec: Delivery, Retries): 1, 2, 4, 8, 16 and 32
 // minutes, then every 60 minutes.
 var pauses = []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute,
 	16 * time.Minute, 32 * time.Minute, time.Hour}
@@ -265,7 +265,7 @@ func Retry(first, now time.Time, attempts int, retryAfter time.Duration) (next t
 }
 
 // FetchFile downloads the file of a url part of m into w and checks its
-// size and SHA-256 ([Files]). The URL must be HTTPS on the server of the
+// size and SHA-256 (spec: Files). The URL must be HTTPS on the server of the
 // sender's domain, so a message cannot make the recipient server fetch
 // other addresses. maxBytes is this server's file limit.
 //

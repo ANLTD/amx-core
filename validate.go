@@ -201,7 +201,7 @@ var (
 )
 
 // CheckExtensionName checks the name of an extension: a lowercase word
-// defined by the specification, or <domain>/<name> ([Extension names]).
+// defined by the specification, or <domain>/<name> (spec: Extension names).
 func CheckExtensionName(s string) error {
 	if len(s) > 255 || !extensionNameRe.MatchString(s) {
 		return fmt.Errorf("invalid extension name %q", s)
@@ -232,7 +232,7 @@ func (v *validator) extensions(o object, key, path string) {
 	}
 }
 
-// envelope checks a message ([Messages]).
+// envelope checks a message (spec: Messages).
 func (v *validator) envelope(o object) {
 	v.versionField(o, "v", "")
 	if id, ok := v.str(o, "messageId", "", true); ok && !uuidRe.MatchString(id) {
@@ -349,7 +349,7 @@ func (v *validator) part(p object, path string) string {
 	return kind
 }
 
-// card checks a sender card ([Sender card]).
+// card checks a sender card (spec: Sender card).
 func (v *validator) card(c object, path string) {
 	v.str(c, "name", path, true)
 	v.str(c, "description", path, false)
@@ -388,7 +388,7 @@ func (v *validator) signatures(o object, needServer bool) {
 	}
 }
 
-// statusReport checks a status report ([Status reports]).
+// statusReport checks a status report (spec: Status reports).
 func (v *validator) statusReport(o object) {
 	v.versionField(o, "v", "")
 	v.str(o, "messageId", "", true)
@@ -403,7 +403,7 @@ func (v *validator) statusReport(o object) {
 	v.signatures(o, true)
 }
 
-// discovery checks a discovery document ([Discovery document]).
+// discovery checks a discovery document (spec: Discovery document).
 func (v *validator) discovery(o object) {
 	if a, ok := v.arr(o, "amx", "", true, 1); ok {
 		for i, x := range a {

@@ -129,7 +129,7 @@ func (r *Resolver) init() {
 
 // Host returns the host name of the AMX server of domain: the server tag
 // of the one _amx record that starts with v=amx1, or the domain itself
-// when there is no such record ([Discovery], DNS record).
+// when there is no such record (spec: Discovery, DNS record).
 func (r *Resolver) Host(ctx context.Context, domain string) (string, error) {
 	r.init()
 	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
@@ -195,7 +195,7 @@ func (r *Resolver) Lookup(ctx context.Context, domain string) (*Server, error) {
 
 // Refresh fetches the discovery document of domain's server again, unless
 // it was fetched less than MinRefetch ago. A server calls it once when a
-// signature names a key that is not in the cached document ([Caching]).
+// signature names a key that is not in the cached document (spec: Caching).
 func (r *Resolver) Refresh(ctx context.Context, domain string) (*Server, error) {
 	return r.lookup(ctx, domain, true)
 }
@@ -285,15 +285,15 @@ func (r *Resolver) Inbox(ctx context.Context, address string, force bool) (*amx.
 func APIURL(api, segment, value string) string {
 	u := strings.TrimSuffix(api, "/") + "/" + segment
 	if value != "" {
-		u += "/" + escape(value)
+		u += "/" + PathSegment(value)
 	}
 	return u
 }
 
-// escape percent-encodes every byte but the unreserved characters of
+// PathSegment percent-encodes every byte but the unreserved characters of
 // RFC 3986, so that @, +, / and the other characters of an address are
 // encoded as the specification shows (bot%40%40other.dev).
-func escape(s string) string {
+func PathSegment(s string) string {
 	const hex = "0123456789ABCDEF"
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {

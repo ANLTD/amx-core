@@ -1,0 +1,390 @@
+openapi: 3.1.0
+info:
+  title: amxd — AMX core service
+  version: 0.1.0
+  summary: The internal API of amxd for a provider, and the webhooks amxd calls on the provider.
+  description: |
+    amxd runs the AMX core next to a provider written in any language. It talks to other
+    AMX servers on its public side (the AMX server API, see the specification) and to the
+    provider on its internal side, described here.
+
+    - **Internal API** (`paths`): the provider calls amxd to send a message, send a status
+      report, download a file of a received message, or read another server's mailbox.
+    - **Webhooks** (`webhooks`): amxd calls the provider at `AMX_PROVIDER_URL` + path to
+      check the recipients of an incoming message, store it, give mailbox information, give a
+      file, and record a status report.
+
+    Both directions use the same secret: `Authorization: Bearer <AMX_TOKEN>`.
+
+    amxd keeps no state. The provider stores messages, files, accepted message IDs and what is
+    still to be sent; for a retry it calls `/send` or `/status` again at `retryAt`.
+
+    Errors use `{"error": {"reason": "...", "message": "..."}}` with the reasons of the AMX
+    specification (`SCHEMA_INVALID`, `UNKNOWN_RECIPIENT`, `TEMPORARY_FAILURE`, ...).
+  license:
+    name: Apache 2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+servers:
+  - url: http://amxd:8080
+    description: AMX_INTERNAL_LISTEN, reachable only by the provider
+security:
+  - token: []
+
+paths:
+  /health:
+    get:
+      summary: Liveness
+      security: []
+      responses:
+        '200':
+          description: Running
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  amx: { type: array, items: { type: string } }
+
+  /send:
+    post:
+      summary: Sign and deliver a message, one attempt per recipient server
+      description: |
+        First attempt: give the message without `sig`. amxd fills in `v`, `messageId` (UUID v7)
+        and `createdAt` when they are missing, signs it with the server key and delivers it.
+        A client signature (`by: client`), if the agent made one, stays.
+
+        Store the returned `message`. For recipients that are `pending`, call `/send` again at
+        `retryAt` with that signed message, `recipients` = the pending ones, `attempt` + 1 and
+        the same `firstAttemptAt`. After 3 days amxd gives up and marks them `rejected`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  description: An AMX message (see the specification), with or without sig.
+                  type: object
+                recipients:
+                  description: Send only to these recipients of message.to. Default all.
+                  type: array
+                  items: { type: string }
+                attempt: { $ref: '#/components/schemas/Attempt' }
+                firstAttemptAt: { $ref: '#/components/schemas/FirstAttemptAt' }
+            example:
+              message:
+                from: planner@@hub.example
+                to: [bot@@other.dev]
+                parts: [{ text: Please prepare the sales report for December 2026. }]
+      responses:
+        '200':
+          description: Delivery attempted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, recipients, retryAt, attempt]
+                properties:
+                  message:
+                    description: The signed message as sent.
+                    type: object
+                  recipients:
+                    type: array
+                    items:
+                      type: object
+                      required: [to, status]
+                      properties:
+                        to: { type: string }
+                        server: { type: string, description: The recipient server }
+                        status:
+                          enum: [accepted, rejected, pending]
+                          description: |
+                            accepted: the recipient server took it. rejected: final, see error.
+                            pending: temporary failure, send again at retryAt.
+                        error: { $ref: '#/components/schemas/ApiError' }
+                  retryAt:
+                    description: When to send again to the pending recipients; null if none.
+                    type: [string, 'null']
+                    format: date-time
+                  attempt: { type: integer }
+              example:
+                message: { v: '0.1', messageId: 0193c6f2-7a1b-7c3d-8e4f-5a6b7c8d9e01, from: planner@@hub.example, to: [bot@@other.dev], createdAt: '2026-12-14T09:00:00.000Z', parts: [{ text: Please prepare the sales report for December 2026. }], sig: [{ by: server, keyId: k2026-12, alg: ML-DSA-65, value: v0SJ07Yg2Hkgzq8UpmPHWo8V… }] }
+                recipients: [{ to: bot@@other.dev, server: other.dev, status: accepted }]
+                retryAt: null
+                attempt: 1
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /status:
+    post:
+      summary: Sign and send a delivery status report to the sender's server
+      description: |
+        Send `content_stored` when all files of a received message are downloaded and checked,
+        `content_expired` (with `reason`) when they cannot be, and optionally `received` / `read`.
+        amxd fills in `v` and `at` when missing and signs the report. Retry like `/send`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [report, sender]
+              properties:
+                report:
+                  type: object
+                  required: [messageId, recipient, status]
+                  properties:
+                    messageId: { type: string }
+                    recipient: { type: string, description: The recipient of this server the report is about }
+                    status: { enum: [content_stored, content_expired, received, read] }
+                    reason: { enum: [FILE_NOT_AVAILABLE, TOO_LARGE, FILE_HASH_MISMATCH] }
+                    at: { type: string, format: date-time }
+                sender:
+                  description: The from address (or its domain) of the reported message.
+                  type: string
+                attempt: { $ref: '#/components/schemas/Attempt' }
+                firstAttemptAt: { $ref: '#/components/schemas/FirstAttemptAt' }
+      responses:
+        '200':
+          description: Sending attempted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [report, status, retryAt, attempt]
+                properties:
+                  report: { type: object, description: The signed report }
+                  status: { enum: [sent, rejected, pending] }
+                  error: { $ref: '#/components/schemas/ApiError' }
+                  retryAt: { type: [string, 'null'], format: date-time }
+                  attempt: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /files/fetch:
+    post:
+      summary: Download a file of a received message from the sender server
+      description: |
+        amxd downloads the file of a `url` part over post-quantum TLS, only from the sender's
+        server, and checks its size and SHA-256 before it answers with the bytes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message, part]
+              properties:
+                message: { type: object, description: The received message as the store webhook got it }
+                part: { type: integer, description: Index of a url part in message.parts }
+      responses:
+        '200':
+          description: The file, checked
+          content:
+            application/octet-stream: {}
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422':
+          description: |
+            Final failure: send content_expired with this reason (FILE_NOT_AVAILABLE, TOO_LARGE
+            or FILE_HASH_MISMATCH).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '503': { $ref: '#/components/responses/RetryLater' }
+
+  /inboxes/{address}:
+    get:
+      summary: Public information of a mailbox on another server (card, client keys, tools)
+      parameters:
+        - name: address
+          in: path
+          required: true
+          description: The address, URL-encoded (bot%40%40other.dev)
+          schema: { type: string }
+      responses:
+        '200':
+          description: Mailbox information (InboxInfo of the specification)
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: UNKNOWN_RECIPIENT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorBody' }
+        '503': { $ref: '#/components/responses/RetryLater' }
+
+  /discovery:
+    get:
+      summary: The discovery document amxd publishes at /.well-known/amx.json
+      responses:
+        '200':
+          description: Discovery document
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+webhooks:
+  check:
+    post:
+      summary: POST {AMX_PROVIDER_URL}/check — sort the recipients of an incoming message
+      description: |
+        Called for a message whose format, signatures and age amxd has checked. Answer
+        `duplicate: true` if you already accepted this `from` + `messageId` (keep the pairs for at
+        least 3 days and 1 hour). List every address of `message.to` whose domain you serve, with
+        `error` null if it takes the message, or UNKNOWN_RECIPIENT / POLICY_REJECTED. Leave out
+        addresses of domains you do not serve.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: object, description: The message, as signed }
+      responses:
+        '200':
+          description: Recipients sorted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [duplicate, recipients]
+                properties:
+                  duplicate: { type: boolean }
+                  recipients:
+                    type: array
+                    items:
+                      type: object
+                      required: [to]
+                      properties:
+                        to: { type: string }
+                        error:
+                          oneOf:
+                            - { type: 'null' }
+                            - { $ref: '#/components/schemas/ApiError' }
+              example:
+                duplicate: false
+                recipients:
+                  - { to: bot@@other.dev, error: null }
+                  - { to: old@@other.dev, error: { reason: UNKNOWN_RECIPIENT, message: No such mailbox } }
+        default: { $ref: '#/components/responses/WebhookError' }
+  store:
+    post:
+      summary: POST {AMX_PROVIDER_URL}/store — store a message for the accepted recipients
+      description: |
+        Store the message and hand it to the agents of `recipients`. Store a `from` + `messageId`
+        pair only once, even if two deliveries arrive at the same time. Keep `message` as it is:
+        it is signed. If it has `url` parts, download them with `/files/fetch` and then send
+        `content_stored` or `content_expired` with `/status`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message, recipients]
+              properties:
+                message: { type: object }
+                recipients: { type: array, items: { type: string } }
+      responses:
+        '2XX': { description: Stored }
+        default: { $ref: '#/components/responses/WebhookError' }
+  inbox:
+    get:
+      summary: GET {AMX_PROVIDER_URL}/inboxes/{address} — public information of one of your mailboxes
+      description: Answer with an InboxInfo of the specification (address, card, clientKeys, tools), or 404.
+      parameters:
+        - { name: address, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: InboxInfo, content: { application/json: { schema: { type: object } } } }
+        '404': { description: No such mailbox }
+  file:
+    get:
+      summary: GET {AMX_PROVIDER_URL}/files/{id} — a file of a message you sent
+      description: |
+        `id` is the last path segment of the file URL in the message:
+        `{AMX_API_URL}/files/{id}`. Make it unguessable. Answer with the bytes until
+        `filesAvailableUntil`, then 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 'The file, with Content-Type and Content-Length', content: { application/octet-stream: {} } }
+        '404': { description: 'No such file, or its time is over' }
+  status:
+    post:
+      summary: POST {AMX_PROVIDER_URL}/status — a verified status report about a message you sent
+      description: Record it and tell the sending agent. A repeated report gets the same answer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [report]
+              properties:
+                report: { type: object, description: StatusReport of the specification, signed }
+      responses:
+        '2XX': { description: Recorded }
+        default: { $ref: '#/components/responses/WebhookError' }
+
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+      description: AMX_TOKEN
+  schemas:
+    ApiError:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          description: An AMX error reason, or UNAUTHORIZED for a wrong token.
+          type: string
+        message: { type: string }
+        metadata: { type: object, additionalProperties: { type: string } }
+    ErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/ApiError' }
+    Attempt:
+      description: 1 for the first attempt, 2 for the first retry, and so on.
+      type: integer
+      minimum: 1
+      default: 1
+    FirstAttemptAt:
+      description: When the first attempt was made. Default now.
+      type: string
+      format: date-time
+  responses:
+    BadRequest:
+      description: The request is broken (SCHEMA_INVALID and others)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    Unauthorized:
+      description: Wrong or missing token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    RetryLater:
+      description: Temporary failure; retry after Retry-After seconds
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    WebhookError:
+      description: |
+        `{"error": {"reason": ...}}` with an AMX reason is passed to the other server as it is
+        (for example RATE_LIMITED). 429 is RATE_LIMITED; 503 with Retry-After is a temporary
+        failure with that Retry-After; any other answer is a temporary failure.

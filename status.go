@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// DeliveryStatus is the status in a status report ([Status reports]).
+// DeliveryStatus is the status in a status report (spec: Status reports).
 type DeliveryStatus string
 
 // Delivery statuses.
@@ -23,7 +23,7 @@ var deliveryStatuses = []string{
 }
 
 // StatusReport is what the recipient server reports to the sender server
-// about a message after it was accepted: POST /status ([Status reports]).
+// about a message after it was accepted: POST /status (spec: Status reports).
 type StatusReport struct {
 	V         string
 	MessageID string
@@ -114,7 +114,7 @@ func (r *StatusReport) Sign(k SigningKey) error {
 }
 
 // Verify checks the server signature with the keys of the server of the
-// recipient's domain ([Verifying a status report]).
+// recipient's domain (spec: Verifying a status report).
 func (r *StatusReport) Verify(keys []PublicKey) error {
 	doc, err := r.Bytes()
 	if err != nil {

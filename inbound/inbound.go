@@ -25,7 +25,7 @@ import (
 type Provider interface {
 	// Check sorts the recipients of a message whose signatures and age
 	// are already checked. It returns Duplicate when this server already
-	// accepted the pair (m.From, m.MessageID) ([Accepted once]), and one
+	// accepted the pair (m.From, m.MessageID) (spec: Accepted once), and one
 	// RecipientCheck for every address in m.To that this server serves.
 	Check(ctx context.Context, m *amx.Message) (*Check, error)
 
@@ -69,7 +69,8 @@ type RecipientCheck struct {
 
 // File is a file to send for GET /files/{id}.
 type File struct {
-	Body      io.ReadCloser
+	Body io.ReadCloser
+	// Size is the size in bytes, or -1 when unknown.
 	Size      int64
 	MediaType string
 }
@@ -133,7 +134,7 @@ func (s *Server) log() *slog.Logger {
 }
 
 // Receive runs the checks of POST /messages on a message body and stores
-// the message: [Verifying a message], steps 1 to 6. It returns the
+// the message (spec: Verifying a message, steps 1 to 6). It returns the
 // results per recipient, or an *amx.Error that rejects the whole request.
 // The HTTP handler calls it; it is exported for servers that get
 // messages another way.
@@ -292,7 +293,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ReceiveStatus checks a status report ([Verifying a status report]) and
+// ReceiveStatus checks a status report (spec: Verifying a status report) and
 // passes it to Provider.Status.
 func (s *Server) ReceiveStatus(ctx context.Context, body []byte) *amx.Error {
 	rep, err := amx.ParseStatusReport(body)
@@ -332,7 +333,9 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request) {
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Length", strconv.FormatInt(f.Size, 10))
+	if f.Size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(f.Size, 10))
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(w, f.Body); err != nil {

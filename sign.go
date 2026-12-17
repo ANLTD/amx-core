@@ -9,7 +9,7 @@ import (
 	"github.com/ANLTD/amx-core/jcs"
 )
 
-// Signature algorithm and context strings ([Signatures]).
+// Signature algorithm and context strings (spec: Signatures).
 const (
 	AlgMLDSA65      = "ML-DSA-65"
 	ContextEnvelope = "amx/envelope"
@@ -118,7 +118,7 @@ func SigningInput(doc []byte) ([]byte, error) {
 // ErrUnknownKey is in the chain of the error returned when no signature
 // names a key among the given keys. A server that gets it for keys from a
 // cached discovery document fetches the document again once before it
-// rejects the signature ([Caching]).
+// rejects the signature (spec: Caching).
 var ErrUnknownKey = errors.New("amx: no signature with a known key")
 
 // signDoc signs doc (marshaled, sig included) and returns the signature.
@@ -199,7 +199,7 @@ func (m *Message) Sign(by SignerRole, k SigningKey) error {
 
 // VerifyServer checks the server signature: a by: server signature whose
 // keyId is among the keys of the server of the sender's domain must
-// verify ([Verifying a message], step 3). Errors are SIGNATURE_INVALID;
+// verify (spec: Verifying a message, step 3). Errors are SIGNATURE_INVALID;
 // when no signature names a given key, the error wraps ErrUnknownKey.
 func (m *Message) VerifyServer(keys []PublicKey) error {
 	doc, err := m.Bytes()
@@ -221,7 +221,7 @@ func (m *Message) HasClientSignature() bool {
 }
 
 // VerifyClient checks every client signature with the clientKeys of the
-// sender's mailbox ([Verifying a message], step 4). A message without
+// sender's mailbox (spec: Verifying a message, step 4). A message without
 // client signatures passes.
 func (m *Message) VerifyClient(keys []PublicKey) error {
 	if !m.HasClientSignature() {

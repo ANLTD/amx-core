@@ -9,7 +9,7 @@ import (
 )
 
 // Reason is the reason of an AMX error, the ErrorInfo.reason of A2A
-// ([Errors], section Reasons).
+// (spec: Errors, section Reasons).
 type Reason string
 
 // Error reasons of AMX v0.1.

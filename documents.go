@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 )
 
-// Minimum limits every server accepts ([Limits]).
+// Minimum limits every server accepts (spec: Limits).
 const (
 	MinMessageBytes = 1 << 20  // 1 MB, the body of POST /messages
 	MinFileBytes    = 25 << 20 // 25 MB, one file of a url part
@@ -17,7 +17,7 @@ const (
 )
 
 // Discovery is the discovery document, /.well-known/amx.json
-// ([Discovery document]).
+// (spec: Discovery document).
 type Discovery struct {
 	AMX        []string    `json:"amx"`
 	API        string      `json:"api"`
@@ -63,7 +63,7 @@ func (d *Discovery) PublicKeys() ([]PublicKey, error) {
 }
 
 // InboxInfo is the public information about a mailbox, the answer of
-// GET /inboxes/{address} ([Server API]).
+// GET /inboxes/{address} (spec: Server API).
 type InboxInfo struct {
 	Address    string      `json:"address"`
 	Card       *Card       `json:"card,omitempty"`
@@ -79,7 +79,7 @@ type ClientKey struct {
 }
 
 // Tool is a structured message a mailbox accepts, with the fields of an
-// MCP Tool ([Structured messages]).
+// MCP Tool (spec: Structured messages).
 type Tool struct {
 	Name         string          `json:"name"`
 	Title        string          `json:"title,omitempty"`

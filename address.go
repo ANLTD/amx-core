@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Address is a mailbox address, local@@domain ([Addresses]).
+// Address is a mailbox address, local@@domain (spec: Addresses).
 type Address struct {
 	Local  string
 	Domain string

@@ -8,7 +8,7 @@ import (
 )
 
 // TLSConfig returns a copy of base (nil for an empty one) with the
-// connection rules of [Security]: TLS 1.3 only and the X25519MLKEM768 key
+// connection rules of the spec (Security): TLS 1.3 only and the X25519MLKEM768 key
 // exchange only, with no fallback. Use it on both sides: in the HTTP
 // server that serves the AMX API and in the client that calls other
 // servers. A peer without X25519MLKEM768 cannot connect.
