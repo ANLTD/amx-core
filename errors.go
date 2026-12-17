@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 )
 
 // Reason is the reason of an AMX error, the ErrorInfo.reason of A2A
@@ -69,8 +70,29 @@ type Error struct {
 	Reason   Reason
 	Message  string
 	Metadata map[string]string
+	// RetryAfter goes into the Retry-After header of a temporary error
+	// (RATE_LIMITED, TEMPORARY_FAILURE). It is not part of the body.
+	RetryAfter time.Duration
 
 	cause error
+}
+
+// Temporary returns a TEMPORARY_FAILURE error with a Retry-After.
+func Temporary(retryAfter time.Duration, format string, a ...any) *Error {
+	e := Errorf(ReasonTemporaryFailure, format, a...)
+	e.RetryAfter = retryAfter
+	return e
+}
+
+// AsError returns the *Error in err's chain, or wraps err as
+// TEMPORARY_FAILURE: an error that is not an AMX error is a problem of
+// this server, and the other side may retry.
+func AsError(err error) *Error {
+	var e *Error
+	if errors.As(err, &e) {
+		return e
+	}
+	return Temporary(time.Minute, "%v", err)
 }
 
 // Errorf returns an *Error with the given reason and message.
