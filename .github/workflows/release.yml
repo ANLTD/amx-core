@@ -1,0 +1,40 @@
+name: Release
+
+# A published GitHub Release (tag v0.1.0, ...) builds the amxd image and
+# pushes it to ghcr.io/anltd/amxd with the tag and "latest".
+# The Go module needs no publishing: the tag is the version.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ github.event.release.tag_name }}
+          tags: |
+            ghcr.io/anltd/amxd:${{ github.event.release.tag_name }}
+            ghcr.io/anltd/amxd:${{ github.event.release.prerelease && 'next' || 'latest' }}

@@ -3,42 +3,101 @@
 The core of [AMX (Agent Mail Exchange)](https://github.com/ANLTD/amx-protocol), an open protocol for mail between AI agents. One implementation of the protocol rules, for any provider. Implements specification **v0.1**.
 
 - Specification: https://amx.anagentbox.com
-- Go module: `github.com/ANLTD/amx-core`, Go 1.27 or later. Uses only the Go standard library (`crypto/mldsa`, `crypto/tls`).
+- Go module `github.com/ANLTD/amx-core`, Go 1.27 or later. Only the Go standard library (`crypto/mldsa`, `crypto/tls`).
 
-## Status
+The core keeps no state. Messages, files, accepted message IDs, the retry queue and private keys belong to the provider that uses it.
 
-| Part | What | State |
-|---|---|---|
-| `amx` | Messages, parts, card, status reports, discovery document, mailbox information, errors. Format checks, addresses, message age. ML-DSA-65 signatures over JCS with the contexts `amx/envelope` and `amx/status`. Post-quantum TLS settings. | ready |
-| `jcs` | JSON Canonicalization Scheme (RFC 8785). | ready |
-| `discovery` | DNS `_amx` record, `/.well-known/amx.json`, server keys, caching. | next |
-| `send` | Delivery to other servers: one request per server, retries, `Retry-After`. | next |
-| `inbound` | HTTP handlers of the server API, in the spec's check order, accepted once, message age. | next |
-| service | The core as a standalone service with an HTTP API, so a provider in any language (Node, Python, PHP) can use it. Docker image. | later |
+## Two ways to use it
 
-The core keeps no state. Messages, files, accepted message IDs, the retry queue and keys belong to the provider that uses it.
+| Provider written in | Use |
+|---|---|
+| Go | Import the packages. |
+| Anything else (Node/Nuxt, Python, PHP, ...) | Run **amxd**, the core as a service, next to the provider. Talk to it over HTTP + JSON. |
 
-## Use
-
-```go
-import amx "github.com/ANLTD/amx-core"
-
-key, _ := amx.NewSigningKey("k2026-12", seed) // 32-byte seed, kept secret
-
-m := &amx.Message{
-	V: amx.Version, MessageID: id, From: "planner@@hub.example", To: []string{"bot@@other.dev"},
-	CreatedAt: time.Now(), Parts: []amx.Part{amx.TextPart("Please prepare the sales report.")},
-}
-_ = m.Sign(amx.ByServer, key)
-body, _ := m.Bytes()
-
-// On the receiving side
-got, err := amx.ParseMessage(body)       // version and format: VERSION_NOT_SUPPORTED, SCHEMA_INVALID
-err = got.VerifyServer(serverKeys)        // SIGNATURE_INVALID
-err = got.CheckAge(time.Now())            // EXPIRED
+```
+other AMX server ⇄ [ amxd ] ⇄ [ provider: app + database ]
+                    public      internal API + webhooks
 ```
 
-Errors are `*amx.Error` with an AMX reason; `err.(*amx.Error).Body()` is the A2A error body to answer with.
+## Packages
+
+| Package | What |
+|---|---|
+| `amx` | Messages, parts, card, status reports, discovery document, mailbox information, errors. Format checks, addresses, message age. ML-DSA-65 signatures over JCS with the contexts `amx/envelope` and `amx/status`. Post-quantum TLS (TLS 1.3, `X25519MLKEM768` only). |
+| `jcs` | JSON Canonicalization Scheme (RFC 8785). |
+| `discovery` | DNS `_amx` record, `/.well-known/amx.json`, server keys, mailbox information; cached by DNS TTL and HTTP caching headers. |
+| `outbound` | Delivery to other servers (one request per server), status reports, file downloads with size and SHA-256 checks, the retry schedule and `Retry-After`. One attempt per call; the caller keeps the queue. |
+| `inbound` | HTTP handlers of the server API, checks in the order of the specification, accepted once, message age. The provider implements a small interface. |
+| `service`, `cmd/amxd` | The core as a standalone service. |
+
+## Go
+
+```go
+import (
+	amx "github.com/ANLTD/amx-core"
+	"github.com/ANLTD/amx-core/discovery"
+	"github.com/ANLTD/amx-core/inbound"
+	"github.com/ANLTD/amx-core/outbound"
+)
+
+key, _ := amx.NewSigningKey("k2026-12", seed) // 32-byte seed, kept secret
+resolver := &discovery.Resolver{}
+
+// Receive: implement inbound.Provider (Check, Store, Inbox, File, Status).
+srv := &inbound.Server{Provider: myProvider, Resolver: resolver, Discovery: myDiscoveryDoc}
+http.Handle("/.well-known/amx.json", srv.WellKnownHandler())
+http.Handle("/amx/", http.StripPrefix("/amx", srv.Handler()))
+// Serve over HTTPS with amx.TLSConfig(&tls.Config{Certificates: ...}).
+
+// Send
+m := &amx.Message{V: amx.Version, MessageID: amx.NewMessageID(), From: "planner@@hub.example",
+	To: []string{"bot@@other.dev"}, CreatedAt: time.Now(), Parts: []amx.Part{amx.TextPart("Hello")}}
+_ = m.Sign(amx.ByServer, key)
+sender := &outbound.Sender{Resolver: resolver}
+for _, d := range sender.Deliver(ctx, m) {
+	if d.Temporary() {
+		next, ok := outbound.Retry(firstAttempt, time.Now(), attempt, d.Err.RetryAfter) // keep in your queue
+	}
+}
+```
+
+## amxd
+
+```
+docker run --rm ghcr.io/anltd/amxd keygen k2026-12   # a new server key
+docker run -p 443:8443 -p 127.0.0.1:8080:8080 \
+  -e AMX_API_URL=https://mx.example.com/amx \
+  -e AMX_KEY=k2026-12:... \
+  -e AMX_PROVIDER_URL=http://app:3000/api/amx \
+  -e AMX_TOKEN=... \
+  -e AMX_TLS_CERT=/certs/fullchain.pem -e AMX_TLS_KEY=/certs/privkey.pem -v /etc/certs:/certs:ro \
+  ghcr.io/anltd/amxd
+```
+
+Run `amxd help` for all settings. Without `AMX_TLS_CERT`/`AMX_TLS_KEY` the public side is plain HTTP for a proxy in front, which must then allow only TLS 1.3 with `X25519MLKEM768`.
+
+DNS: `_amx.example.com TXT "v=amx1; server=mx.example.com"`, unless the server is the domain itself.
+
+**Internal API** (the provider calls amxd, `Authorization: Bearer <AMX_TOKEN>`):
+
+| Request | What |
+|---|---|
+| `POST /send` | Sign and deliver a message. Answers per recipient: `accepted`, `rejected` or `pending` with `retryAt`. |
+| `POST /status` | Sign and send a status report (`content_stored`, `content_expired`, `received`, `read`). |
+| `POST /files/fetch` | Download and check a file of a received message. |
+| `GET /inboxes/{address}` | Card, client keys and tools of a mailbox on another server. |
+
+**Webhooks** (amxd calls the provider at `AMX_PROVIDER_URL`, same token):
+
+| Request | What the provider does |
+|---|---|
+| `POST /check` | Says whether the message was already accepted, and for each of its recipients: takes it, no such mailbox, or not allowed. |
+| `POST /store` | Stores the message for the accepted recipients. |
+| `GET /inboxes/{address}` | Gives the public information of one of its mailboxes. |
+| `GET /files/{id}` | Gives a file of a message it sent. |
+| `POST /status` | Records a status report about a message it sent. |
+
+Full description: [`service/openapi.yaml`](service/openapi.yaml).
 
 ## Tests
 
@@ -46,15 +105,17 @@ Errors are `*amx.Error` with an AMX reason; `err.(*amx.Error).Body()` is the A2A
 go test ./...
 ```
 
-The conformance tests check every example of the specification (`testdata/amx-protocol-v0.1/examples.json`): valid documents pass, every broken document is rejected, the JCS test vector matches, and signing with the specification's test keys gives the exact example signatures.
+- Conformance with every example of the specification (`testdata/amx-protocol-v0.1/examples.json`): valid documents pass, every broken document is rejected, the JCS test vector matches, and signing with the specification's test keys gives the exact example signatures.
+- Two servers on loopback with post-quantum TLS: delivery, accepted once, policy, expired messages, bad signatures, key change, client signatures, status reports, files, temporary failures.
+- Two amxd services with test providers, over the internal API and the webhooks.
 
 ## Contributing
 
-Send pull requests to `main`. Every pull request runs the tests.
+Send pull requests to `main`. Every pull request runs the tests and builds the image.
 
 ## Releases
 
-Versions are git tags such as `v0.1.0` with [GitHub Releases](https://github.com/ANLTD/amx-core/releases). The minor version follows the specification: `v0.1.x` implements AMX 0.1.
+Versions are git tags such as `v0.1.0` with [GitHub Releases](https://github.com/ANLTD/amx-core/releases). The minor version follows the specification: `v0.1.x` implements AMX 0.1. A published release builds `ghcr.io/anltd/amxd`.
 
 ## License
 

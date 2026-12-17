@@ -2,7 +2,9 @@ package amx
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -16,7 +18,7 @@ const Version = "0.1"
 // understands, for amx in the discovery document.
 var Versions = []string{Version}
 
-// TaskState is an A2A task state ([Task state]).
+// TaskState is an A2A task state (spec: Task state).
 type TaskState string
 
 // Task states, the same values as in A2A.
@@ -36,7 +38,7 @@ var taskStates = []string{
 	string(TaskCompleted), string(TaskFailed), string(TaskCanceled), string(TaskRejected),
 }
 
-// Message is one AMX message: the envelope and its parts ([Messages]).
+// Message is one AMX message: the envelope and its parts (spec: Messages).
 //
 // A message read with ParseMessage keeps the bytes it was read from
 // (Raw). Signatures are verified over those bytes, and a server stores
@@ -67,7 +69,7 @@ type Message struct {
 	raw []byte
 }
 
-// Card is the sender card, a subset of the A2A AgentCard ([Sender card]).
+// Card is the sender card, a subset of the A2A AgentCard (spec: Sender card).
 type Card struct {
 	Name             string    `json:"name"`
 	Description      string    `json:"description,omitempty"`
@@ -94,7 +96,7 @@ const (
 	PartData PartKind = "data"
 )
 
-// Part is an A2A Part: exactly one of text, raw, url and data ([Parts]).
+// Part is an A2A Part: exactly one of text, raw, url and data (spec: Parts).
 type Part struct {
 	Kind      PartKind
 	Text      string
@@ -109,7 +111,7 @@ type Part struct {
 	Metadata map[string]json.RawMessage
 }
 
-// PartInfo is AMX's data about a part ([Part data]).
+// PartInfo is AMX's data about a part (spec: Part data).
 type PartInfo struct {
 	SHA256 string `json:"sha256,omitempty"`
 	Size   *int64 `json:"size,omitempty"`
@@ -303,7 +305,7 @@ func (m *Message) Bytes() ([]byte, error) {
 }
 
 // ParseMessage reads a message and checks it, in the first two steps of
-// [Verifying a message]: the version (VERSION_NOT_SUPPORTED) and the format
+// the spec's "Verifying a message": the version (VERSION_NOT_SUPPORTED) and the format
 // (SCHEMA_INVALID). The size limit (TOO_LARGE) is the caller's, since it
 // applies before the body is read. Errors are *Error.
 func ParseMessage(data []byte) (*Message, error) {
@@ -405,4 +407,51 @@ func extraFields(data []byte, known []string) (map[string]json.RawMessage, error
 		extra[k] = v
 	}
 	return extra, nil
+}
+
+// DecodeMessage reads a message without checking it, for a message that
+// is still to be completed and signed, such as one an agent hands to its
+// own server. Call Validate after signing.
+func DecodeMessage(data []byte) (*Message, error) {
+	var w wireMessage
+	if err := json.Unmarshal(data, &w); err != nil {
+		return nil, err
+	}
+	m := &Message{
+		V: w.V, MessageID: w.MessageID, From: w.From, To: w.To, Card: w.Card, InReplyTo: w.InReplyTo,
+		TaskState: w.TaskState, Tool: w.Tool, Extensions: w.Extensions, Metadata: w.Metadata,
+		Parts: w.Parts, Sig: w.Sig,
+	}
+	for _, f := range []struct {
+		s string
+		t *time.Time
+	}{{w.CreatedAt, &m.CreatedAt}, {w.ReplyBy, &m.ReplyBy}, {w.ExpiresAt, &m.ExpiresAt}, {w.FilesAvailableUntil, &m.FilesAvailableUntil}} {
+		if f.s == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, f.s)
+		if err != nil {
+			return nil, fmt.Errorf("amx: invalid time %q", f.s)
+		}
+		*f.t = t
+	}
+	extra, err := extraFields(data, messageFields)
+	if err != nil {
+		return nil, err
+	}
+	m.Extra = extra
+	return m, nil
+}
+
+// NewMessageID returns a new random message ID: a UUID version 7
+// (RFC 9562), which starts with the time so IDs sort by creation.
+func NewMessageID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	ms := uint64(time.Now().UnixMilli())
+	b[0], b[1], b[2], b[3], b[4], b[5] = byte(ms>>40), byte(ms>>32), byte(ms>>24), byte(ms>>16), byte(ms>>8), byte(ms)
+	b[6] = b[6]&0x0f | 0x70 // version 7
+	b[8] = b[8]&0x3f | 0x80 // variant
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
