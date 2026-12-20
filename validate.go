@@ -33,7 +33,13 @@ func parseObject(data []byte) (object, error) {
 	return o, nil
 }
 
-type validator struct{ errs []string }
+// validator collects the problems of one document. A version this package
+// does not know is its own error (VERSION_NOT_SUPPORTED) and wins over
+// format problems, as in the spec's "Verifying a message".
+type validator struct {
+	errs        []string
+	unsupported *Error
+}
 
 func (v *validator) fail(path, format string, a ...any) {
 	if path != "" {
@@ -42,8 +48,12 @@ func (v *validator) fail(path, format string, a ...any) {
 	v.errs = append(v.errs, fmt.Sprintf(format, a...))
 }
 
-// err returns the first problem as SCHEMA_INVALID, or nil.
+// err returns VERSION_NOT_SUPPORTED, else the first problem as
+// SCHEMA_INVALID, or nil.
 func (v *validator) err() error {
+	if v.unsupported != nil {
+		return v.unsupported
+	}
 	if len(v.errs) == 0 {
 		return nil
 	}
@@ -197,8 +207,19 @@ var (
 	uuidRe          = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	versionRe       = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 	sha256Re        = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	selectorRe      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	extensionNameRe = regexp.MustCompile(`^([a-z][a-z0-9-]*|([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[A-Za-z0-9][A-Za-z0-9._-]*)$`)
 )
+
+// CheckSelector checks the selector of a sending server: one DNS label of
+// lowercase letters, digits and inner hyphens, up to 63 characters (spec:
+// Sending servers).
+func CheckSelector(s string) error {
+	if !selectorRe.MatchString(s) {
+		return Errorf(ReasonSchemaInvalid, "invalid selector %q: one lowercase DNS label", s)
+	}
+	return nil
+}
 
 // CheckExtensionName checks the name of an extension: a lowercase word
 // defined by the specification, or <domain>/<name> (spec: Extension names).
@@ -209,9 +230,10 @@ func CheckExtensionName(s string) error {
 	return nil
 }
 
-func (v *validator) versionField(o object, key, path string) {
-	if s, ok := v.str(o, key, path, true); ok && !versionRe.MatchString(s) {
-		v.fail(join(path, key), "invalid version %q", s)
+// version checks the version field "v" of a message or status report.
+func (v *validator) version(o object) {
+	if s, ok := v.str(o, "v", "", true); ok && !slices.Contains(Versions, s) {
+		v.unsupported = Errorf(ReasonVersionNotSupported, "version %q is not supported", s)
 	}
 }
 
@@ -234,7 +256,7 @@ func (v *validator) extensions(o object, key, path string) {
 
 // envelope checks a message (spec: Messages).
 func (v *validator) envelope(o object) {
-	v.versionField(o, "v", "")
+	v.version(o)
 	if id, ok := v.str(o, "messageId", "", true); ok && !uuidRe.MatchString(id) {
 		v.fail("messageId", "not a UUID")
 	}
@@ -298,7 +320,7 @@ func (v *validator) envelope(o object) {
 			v.fail("filesAvailableUntil", "must be at least 7 days after createdAt")
 		}
 	}
-	v.signatures(o, true)
+	v.signatures(o, true, true)
 }
 
 // part checks one part and returns its kind: text, raw, url or data.
@@ -363,12 +385,15 @@ func (v *validator) card(c object, path string) {
 }
 
 // signatures checks sig; needServer requires a by: server signature.
-func (v *validator) signatures(o object, needServer bool) {
+// With envelope, a server signature may name the selector of a sending
+// server (version 0.2 or later); all server signatures name the same one.
+func (v *validator) signatures(o object, needServer, envelope bool) {
 	sigs, ok := v.arr(o, "sig", "", true, 1)
 	if !ok {
 		return
 	}
 	server := false
+	var selectors []string
 	for i, x := range sigs {
 		s, isObj := x.(object)
 		path := index("sig", i)
@@ -376,8 +401,26 @@ func (v *validator) signatures(o object, needServer bool) {
 			v.fail(path, "must be an object")
 			continue
 		}
-		if by, ok := v.enum(s, "by", path, true, string(ByServer), string(ByClient)); ok && by == string(ByServer) {
+		by, _ := v.enum(s, "by", path, true, string(ByServer), string(ByClient))
+		if by == string(ByServer) {
 			server = true
+		}
+		sel, hasSel := v.str(s, "selector", path, false)
+		switch {
+		case !hasSel:
+			if by == string(ByServer) {
+				selectors = append(selectors, "")
+			}
+		case !envelope:
+			v.fail(join(path, "selector"), "not used in status reports")
+		case by != string(ByServer):
+			v.fail(join(path, "selector"), "only in a server signature")
+		case CheckSelector(sel) != nil:
+			v.fail(join(path, "selector"), "invalid selector %q: one lowercase DNS label", sel)
+		case o["v"] == "0.1":
+			v.fail(join(path, "selector"), "needs version 0.2 or later")
+		default:
+			selectors = append(selectors, sel)
 		}
 		v.str(s, "keyId", path, true)
 		v.enum(s, "alg", path, true, AlgMLDSA65)
@@ -386,11 +429,17 @@ func (v *validator) signatures(o object, needServer bool) {
 	if needServer && !server {
 		v.fail("sig", "no server signature")
 	}
+	for _, sel := range selectors {
+		if sel != selectors[0] {
+			v.fail("sig", "server signatures name different selectors")
+			break
+		}
+	}
 }
 
 // statusReport checks a status report (spec: Status reports).
 func (v *validator) statusReport(o object) {
-	v.versionField(o, "v", "")
+	v.version(o)
 	v.str(o, "messageId", "", true)
 	v.addressField(o, "recipient", "", true)
 	st, _ := v.enum(o, "status", "", true, deliveryStatuses...)
@@ -400,7 +449,7 @@ func (v *validator) statusReport(o object) {
 			v.fail("reason", "required with content_expired")
 		}
 	}
-	v.signatures(o, true)
+	v.signatures(o, true, false)
 }
 
 // discovery checks a discovery document (spec: Discovery document).

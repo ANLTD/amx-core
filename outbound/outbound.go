@@ -84,7 +84,7 @@ func (s *Sender) Deliver(ctx context.Context, m *amx.Message, recipients ...stri
 	var order []string
 	for _, to := range recipients {
 		domain := amx.DomainOf(to)
-		host, err := s.Resolver.Host(ctx, domain)
+		host, err := s.Resolver.Host(ctx, domain, "")
 		if err != nil {
 			out = append(out, Delivery{Host: domain, Recipients: []string{to}, Err: discoveryError(err)})
 			continue
@@ -106,7 +106,7 @@ func (s *Sender) Deliver(ctx context.Context, m *amx.Message, recipients ...stri
 }
 
 func (s *Sender) deliver(ctx context.Context, body []byte, version string, recipients []string) ([]amx.Result, *amx.Error) {
-	srv, err := s.Resolver.Lookup(ctx, amx.DomainOf(recipients[0]))
+	srv, err := s.Resolver.Server(ctx, amx.DomainOf(recipients[0]), "")
 	if err != nil {
 		return nil, discoveryError(err)
 	}
@@ -136,14 +136,17 @@ func (s *Sender) deliver(ctx context.Context, body []byte, version string, recip
 	return results, nil
 }
 
-// SendStatus reports a delivery status to the server of the sender's
-// domain: POST /status (spec: Status reports). The report must be signed.
-func (s *Sender) SendStatus(ctx context.Context, r *amx.StatusReport, senderDomain string) *amx.Error {
+// SendStatus reports a delivery status to the server that signed the
+// reported message: POST /status (spec: Status reports). selector is the
+// one its server signature names (amx.Message.ServerSelector): "" for the
+// server of senderDomain, otherwise the sending server of
+// <selector>._amx.<senderDomain>. The report must be signed.
+func (s *Sender) SendStatus(ctx context.Context, r *amx.StatusReport, senderDomain, selector string) *amx.Error {
 	body, err := r.Bytes()
 	if err != nil {
 		return amx.Errorf(amx.ReasonSchemaInvalid, "%v", err)
 	}
-	srv, err := s.Resolver.Lookup(ctx, senderDomain)
+	srv, err := s.Resolver.Server(ctx, senderDomain, selector)
 	if err != nil {
 		return discoveryError(err)
 	}
@@ -265,8 +268,9 @@ func Retry(first, now time.Time, attempts int, retryAfter time.Duration) (next t
 }
 
 // FetchFile downloads the file of a url part of m into w and checks its
-// size and SHA-256 (spec: Files). The URL must be HTTPS on the server of the
-// sender's domain, so a message cannot make the recipient server fetch
+// size and SHA-256 (spec: Files). The URL must be HTTPS on the server that
+// signed m (the server of the sender's domain, or the sending server its
+// selector names), so a message cannot make the recipient server fetch
 // other addresses. maxBytes is this server's file limit.
 //
 // w receives the bytes before they are checked: on error, discard what it
@@ -285,7 +289,7 @@ func (s *Sender) FetchFile(ctx context.Context, m *amx.Message, p amx.Part, maxB
 	if err != nil || u.Scheme != "https" {
 		return amx.Errorf(amx.ReasonFileNotAvailable, "file URL is not HTTPS")
 	}
-	host, err := s.Resolver.Host(ctx, amx.DomainOf(m.From))
+	host, err := s.Resolver.Host(ctx, amx.DomainOf(m.From), m.ServerSelector())
 	if err != nil {
 		return discoveryError(err)
 	}

@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"testing"
 	"time"
+
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 // The same bytes signed under amx/envelope do not pass as a status report,
@@ -19,12 +21,12 @@ func TestContextSeparation(t *testing.T) {
 
 	r := &StatusReport{V: Version, MessageID: "0193c6f2-7a1b-7c3d-8e4f-5a6b7c8d9e05",
 		Recipient: "planner@@hub.example", Status: StatusContentStored, At: time.Now()}
-	doc, _ := marshal(r)
+	doc, _ := jsonio.Marshal(r)
 	for _, tt := range []struct {
 		context string
 		ok      bool
 	}{{ContextStatus, true}, {ContextEnvelope, false}, {"", false}} {
-		s, err := signDoc(doc, tt.context, ByServer, k)
+		s, err := signDoc(doc, tt.context, ByServer, "", k)
 		if err != nil {
 			t.Fatal(err)
 		}

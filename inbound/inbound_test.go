@@ -236,7 +236,7 @@ func TestRejectWholeRequest(t *testing.T) {
 	}
 	v2 := signed(t, w.message(t, "planner@@hub.example", "bot@@other.dev"), w.hub.key)
 	raw, _ := v2.Bytes()
-	post("unknown version", bytes.Replace(raw, []byte(`"v":"0.1"`), []byte(`"v":"0.2"`), 1), amx.ReasonVersionNotSupported)
+	post("unknown version", bytes.Replace(raw, []byte(`"v":"0.2"`), []byte(`"v":"9.9"`), 1), amx.ReasonVersionNotSupported)
 	post("broken JSON", []byte(`{"v":"0.1",`), amx.ReasonSchemaInvalid)
 	post("too large", bytes.Repeat([]byte(" "), amx.MinMessageBytes+1), amx.ReasonTooLarge)
 	post("unknown sender domain", bytes.Replace(raw, []byte("planner@@hub.example"), []byte("planner@@nowhere.example"), 1), amx.ReasonSignatureInvalid)
@@ -334,7 +334,7 @@ func TestStatusReports(t *testing.T) {
 	if err := r.Sign(w.other.key); err != nil {
 		t.Fatal(err)
 	}
-	if e := w.other.sender.SendStatus(ctx, r, "hub.example"); e != nil {
+	if e := w.other.sender.SendStatus(ctx, r, "hub.example", ""); e != nil {
 		t.Fatal(e)
 	}
 	if len(w.hub.provider.Reports) != 1 || w.hub.provider.Reports[0].Status != amx.StatusContentStored {
@@ -346,7 +346,7 @@ func TestStatusReports(t *testing.T) {
 	if err := forged.Sign(w.hub.key); err != nil {
 		t.Fatal(err)
 	}
-	if e := w.other.sender.SendStatus(ctx, forged, "hub.example"); e == nil || e.Reason != amx.ReasonSignatureInvalid {
+	if e := w.other.sender.SendStatus(ctx, forged, "hub.example", ""); e == nil || e.Reason != amx.ReasonSignatureInvalid {
 		t.Errorf("forged report: %v", e)
 	}
 }
@@ -388,7 +388,7 @@ func TestInbox(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
 	w.other.provider.Mailboxes["bot@@other.dev"].Tools = []amx.Tool{{Name: "sales_report", InputSchema: []byte(`{"type":"object"}`)}}
-	info, err := w.hub.server.Resolver.Inbox(ctx, "Bot@@Other.dev", false)
+	info, err := w.hub.server.Resolver.Inbox(ctx, "Bot@@Other.dev", "")
 	if err != nil || info.Address != "bot@@other.dev" || len(info.Tools) != 1 || info.ClientKeys == nil {
 		t.Fatalf("%+v %v", info, err)
 	}
@@ -397,10 +397,10 @@ func TestInbox(t *testing.T) {
 	}
 	// Characters of an address that need escaping in a path.
 	w.other.provider.Mailboxes["a/b+c?d@@other.dev"] = &amx.InboxInfo{Address: "a/b+c?d@@other.dev"}
-	if info, err := w.hub.server.Resolver.Inbox(ctx, "a/b+c?d@@other.dev", false); err != nil || info.Address != "a/b+c?d@@other.dev" {
+	if info, err := w.hub.server.Resolver.Inbox(ctx, "a/b+c?d@@other.dev", ""); err != nil || info.Address != "a/b+c?d@@other.dev" {
 		t.Errorf("escaped address: %+v %v", info, err)
 	}
-	_, err = w.hub.server.Resolver.Inbox(ctx, "nobody@@other.dev", false)
+	_, err = w.hub.server.Resolver.Inbox(ctx, "nobody@@other.dev", "")
 	if amx.ReasonOf(err) != amx.ReasonUnknownRecipient {
 		t.Errorf("unknown mailbox: %v", err)
 	}

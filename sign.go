@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/ANLTD/amx-core/internal/jsonio"
 	"github.com/ANLTD/amx-core/jcs"
 )
 
@@ -27,10 +28,14 @@ const (
 
 // Signature is one entry of sig.
 type Signature struct {
-	By    SignerRole `json:"by"`
-	KeyID string     `json:"keyId"`
-	Alg   string     `json:"alg"`
-	Value []byte     `json:"value"`
+	By SignerRole `json:"by"`
+	// Selector is set only in the server signature of a sending server:
+	// the selector of its DNS record <selector>._amx.<domain> (spec:
+	// Sending servers). It is inside sig, so the signature does not cover it.
+	Selector string `json:"selector,omitempty"`
+	KeyID    string `json:"keyId"`
+	Alg      string `json:"alg"`
+	Value    []byte `json:"value"`
 }
 
 // SigningKey is a private key with its key ID. Signer is usually an
@@ -122,7 +127,7 @@ func SigningInput(doc []byte) ([]byte, error) {
 var ErrUnknownKey = errors.New("amx: no signature with a known key")
 
 // signDoc signs doc (marshaled, sig included) and returns the signature.
-func signDoc(doc []byte, context string, by SignerRole, k SigningKey) (Signature, error) {
+func signDoc(doc []byte, context string, by SignerRole, selector string, k SigningKey) (Signature, error) {
 	input, err := SigningInput(doc)
 	if err != nil {
 		return Signature{}, err
@@ -131,7 +136,7 @@ func signDoc(doc []byte, context string, by SignerRole, k SigningKey) (Signature
 	if err != nil {
 		return Signature{}, err
 	}
-	return Signature{By: by, KeyID: k.ID, Alg: AlgMLDSA65, Value: value}, nil
+	return Signature{By: by, Selector: selector, KeyID: k.ID, Alg: AlgMLDSA65, Value: value}, nil
 }
 
 // verifyDoc checks the signatures by role in sigs against keys. At least
@@ -184,11 +189,29 @@ func unknownKey(by SignerRole, keyID string) error {
 // Sign adds a signature to the message with context amx/envelope. A client
 // signs before the server; both sign the same bytes.
 func (m *Message) Sign(by SignerRole, k SigningKey) error {
-	doc, err := marshal(m)
+	return m.sign(by, "", k)
+}
+
+// SignAsSendingServer adds the server signature of a sending server
+// (spec: Sending servers): it names selector, the selector of the
+// server's DNS record <selector>._amx.<domain of from>. The message needs
+// version 0.2 or later.
+func (m *Message) SignAsSendingServer(selector string, k SigningKey) error {
+	if err := CheckSelector(selector); err != nil {
+		return err
+	}
+	if m.V == "0.1" {
+		return Errorf(ReasonSchemaInvalid, "a message signed by a sending server needs version 0.2 or later")
+	}
+	return m.sign(ByServer, selector, k)
+}
+
+func (m *Message) sign(by SignerRole, selector string, k SigningKey) error {
+	doc, err := jsonio.Marshal(m)
 	if err != nil {
 		return err
 	}
-	s, err := signDoc(doc, ContextEnvelope, by, k)
+	s, err := signDoc(doc, ContextEnvelope, by, selector, k)
 	if err != nil {
 		return err
 	}
@@ -197,8 +220,22 @@ func (m *Message) Sign(by SignerRole, k SigningKey) error {
 	return nil
 }
 
+// ServerSelector returns the selector named by the server signature, or
+// "" when the message is signed by the server of the sender's domain. The
+// keys to verify the server signature are those of the server found by
+// discovery.Resolver.Sender for the domain of From and this selector.
+func (m *Message) ServerSelector() string {
+	for _, s := range m.Sig {
+		if s.By == ByServer {
+			return s.Selector
+		}
+	}
+	return ""
+}
+
 // VerifyServer checks the server signature: a by: server signature whose
-// keyId is among the keys of the server of the sender's domain must
+// keyId is among the keys of the signing server (the server of the
+// sender's domain, or the sending server named by ServerSelector) must
 // verify (spec: Verifying a message, step 3). Errors are SIGNATURE_INVALID;
 // when no signature names a given key, the error wraps ErrUnknownKey.
 func (m *Message) VerifyServer(keys []PublicKey) error {

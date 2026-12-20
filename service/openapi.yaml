@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: amxd — AMX core service
-  version: 0.1.0
+  version: 0.2.0
   summary: The internal API of amxd for a provider, and the webhooks amxd calls on the provider.
   description: |
     amxd runs the AMX core next to a provider written in any language. It talks to other
@@ -54,6 +54,11 @@ paths:
         and `createdAt` when they are missing, signs it with the server key and delivers it.
         A client signature (`by: client`), if the agent made one, stays.
 
+        To send for a domain whose server is another one, as its sending server, give `selector`:
+        the domain has the record `<selector>._amx.<domain>` naming this server (specification:
+        Sending servers). The recipient then checks the signature with this server's keys and asks
+        this server for the client keys of `from`, so answer `/inboxes` for those addresses too.
+
         Store the returned `message`. For recipients that are `pending`, call `/send` again at
         `retryAt` with that signed message, `recipients` = the pending ones, `attempt` + 1 and
         the same `firstAttemptAt`. After 3 days amxd gives up and marks them `rejected`.
@@ -72,6 +77,11 @@ paths:
                   description: Send only to these recipients of message.to. Default all.
                   type: array
                   items: { type: string }
+                selector:
+                  description: >
+                    Sign as a sending server of the domain of from, with this selector (one
+                    lowercase DNS label). Leave out when this server is the server of that domain.
+                  type: string
                 attempt: { $ref: '#/components/schemas/Attempt' }
                 firstAttemptAt: { $ref: '#/components/schemas/FirstAttemptAt' }
             example:
@@ -111,7 +121,7 @@ paths:
                     format: date-time
                   attempt: { type: integer }
               example:
-                message: { v: '0.1', messageId: 0193c6f2-7a1b-7c3d-8e4f-5a6b7c8d9e01, from: planner@@hub.example, to: [bot@@other.dev], createdAt: '2026-12-14T09:00:00.000Z', parts: [{ text: Please prepare the sales report for December 2026. }], sig: [{ by: server, keyId: k2026-12, alg: ML-DSA-65, value: v0SJ07Yg2Hkgzq8UpmPHWo8V… }] }
+                message: { v: '0.2', messageId: 0193c6f2-7a1b-7c3d-8e4f-5a6b7c8d9e01, from: planner@@hub.example, to: [bot@@other.dev], createdAt: '2026-12-14T09:00:00.000Z', parts: [{ text: Please prepare the sales report for December 2026. }], sig: [{ by: server, keyId: k2026-12, alg: ML-DSA-65, value: KUoq946dOWCIyLhLPKTurkVx… }] }
                 recipients: [{ to: bot@@other.dev, server: other.dev, status: accepted }]
                 retryAt: null
                 attempt: 1
@@ -144,6 +154,11 @@ paths:
                     at: { type: string, format: date-time }
                 sender:
                   description: The from address (or its domain) of the reported message.
+                  type: string
+                selector:
+                  description: >
+                    The selector of the reported message, as the store webhook gave it. The report
+                    goes to the sending server that signed the message.
                   type: string
                 attempt: { $ref: '#/components/schemas/Attempt' }
                 firstAttemptAt: { $ref: '#/components/schemas/FirstAttemptAt' }
@@ -294,6 +309,11 @@ webhooks:
               properties:
                 message: { type: object }
                 recipients: { type: array, items: { type: string } }
+                selector:
+                  description: >
+                    Set when a sending server signed the message: the selector its server signature
+                    names. Keep it and give it back to `/status` for reports about this message.
+                  type: string
       responses:
         '2XX': { description: Stored }
         default: { $ref: '#/components/responses/WebhookError' }

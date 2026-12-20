@@ -8,7 +8,8 @@
 // age of a message and sets up post-quantum TLS. It keeps no state: what
 // a server stores is up to the server.
 //
-// This package implements version 0.1 of the specification. Links in the
+// This package implements version 0.2 of the specification and reads
+// messages of 0.1. Links in the
 // documentation such as [Messages] name its pages.
 //
 // [Messages]: https://amx.anagentbox.com/messages

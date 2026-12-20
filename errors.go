@@ -12,7 +12,7 @@ import (
 // (spec: Errors, section Reasons).
 type Reason string
 
-// Error reasons of AMX v0.1.
+// Error reasons of AMX v0.2.
 const (
 	ReasonSchemaInvalid       Reason = "SCHEMA_INVALID"
 	ReasonTooLarge            Reason = "TOO_LARGE"
@@ -45,7 +45,7 @@ var reasonHTTP = map[Reason]struct {
 	ReasonTemporaryFailure:    {http.StatusServiceUnavailable, "UNAVAILABLE"},
 }
 
-// Known reports whether r is a reason defined by AMX v0.1.
+// Known reports whether r is a reason defined by AMX v0.2.
 func (r Reason) Known() bool {
 	_, ok := reasonHTTP[r]
 	return ok || r == ReasonFileHashMismatch

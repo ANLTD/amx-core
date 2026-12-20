@@ -2,6 +2,8 @@ package amx
 
 import (
 	"encoding/json"
+
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 // Minimum limits every server accepts (spec: Limits).
@@ -94,7 +96,7 @@ func (i InboxInfo) MarshalJSON() ([]byte, error) {
 	if i.ClientKeys == nil {
 		i.ClientKeys = []ClientKey{}
 	}
-	return marshal(plain(i))
+	return jsonio.Marshal(plain(i))
 }
 
 // ParseInboxInfo reads the answer of GET /inboxes/{address} and checks
@@ -154,7 +156,7 @@ func (d DeliveryResults) MarshalJSON() ([]byte, error) {
 	if d.Results == nil {
 		d.Results = []Result{}
 	}
-	return marshal(plain(d))
+	return jsonio.Marshal(plain(d))
 }
 
 // ParseDeliveryResults reads the 200 answer of POST /messages and checks
@@ -167,15 +169,21 @@ func ParseDeliveryResults(data []byte) (*DeliveryResults, error) {
 	return &d, nil
 }
 
-// parseChecked reads data, checks it with check and decodes it into v.
-func parseChecked(data []byte, v any, check func(*validator, object)) error {
+// checkDoc reads data as a JSON object and checks its format with check.
+// Errors are *Error.
+func checkDoc(data []byte, check func(*validator, object)) error {
 	o, err := parseObject(data)
 	if err != nil {
 		return err
 	}
 	val := &validator{}
 	check(val, o)
-	if err := val.err(); err != nil {
+	return val.err()
+}
+
+// parseChecked checks data with check and decodes it into v.
+func parseChecked(data []byte, v any, check func(*validator, object)) error {
+	if err := checkDoc(data, check); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(data, v); err != nil {

@@ -6,7 +6,6 @@ package inbound
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -16,6 +15,7 @@ import (
 
 	amx "github.com/ANLTD/amx-core"
 	"github.com/ANLTD/amx-core/discovery"
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 // Provider is what the server that embeds this package does: it knows its
@@ -115,7 +115,7 @@ func (s *Server) WellKnownHandler() http.Handler {
 			return
 		}
 		w.Header().Set("Cache-Control", "max-age=3600")
-		writeJSON(w, http.StatusOK, s.Discovery)
+		jsonio.Write(w, http.StatusOK, s.Discovery)
 	})
 }
 
@@ -144,11 +144,13 @@ func (s *Server) Receive(ctx context.Context, body []byte) (*amx.DeliveryResults
 	if err != nil {
 		return nil, amx.AsError(err)
 	}
-	// 3. Server signature, with the keys of the server of the sender's domain.
+	// 3. Server signature, with the keys of the server of the sender's
+	// domain, or of the sending server its selector names.
 	if e := s.verifyServer(ctx, m); e != nil {
 		return nil, e
 	}
-	// 4. Client signature, with the client keys of the sender's mailbox.
+	// 4. Client signature, with the client keys of the sender's mailbox,
+	// asked from the same server.
 	if e := s.verifyClient(ctx, m); e != nil {
 		return nil, e
 	}
@@ -186,15 +188,15 @@ func (s *Server) Receive(ctx context.Context, body []byte) (*amx.DeliveryResults
 }
 
 func (s *Server) verifyServer(ctx context.Context, m *amx.Message) *amx.Error {
-	domain := amx.DomainOf(m.From)
-	srv, err := s.Resolver.Lookup(ctx, domain)
+	domain, selector := amx.DomainOf(m.From), m.ServerSelector()
+	srv, err := s.Resolver.Server(ctx, domain, selector)
 	if err != nil {
 		return discoveryFailure(domain, err)
 	}
 	err = m.VerifyServer(srv.Keys)
 	if errors.Is(err, amx.ErrUnknownKey) {
 		// The sender may have changed keys: fetch its document again once.
-		if srv, err = s.Resolver.Refresh(ctx, domain); err != nil {
+		if srv, err = s.Resolver.RefreshServer(ctx, domain, selector); err != nil {
 			return discoveryFailure(domain, err)
 		}
 		err = m.VerifyServer(srv.Keys)
@@ -210,7 +212,11 @@ func (s *Server) verifyClient(ctx context.Context, m *amx.Message) *amx.Error {
 		return nil
 	}
 	keys := func(force bool) ([]amx.PublicKey, *amx.Error) {
-		info, err := s.Resolver.Inbox(ctx, m.From, force)
+		inbox := s.Resolver.Inbox
+		if force {
+			inbox = s.Resolver.RefreshInbox
+		}
+		info, err := inbox(ctx, m.From, m.ServerSelector())
 		if err != nil {
 			var e *amx.Error
 			if errors.As(err, &e) {
@@ -266,28 +272,28 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeError(w, amx.Errorf(amx.ReasonTooLarge, "message is larger than %d bytes", limit))
+			WriteError(w, amx.Errorf(amx.ReasonTooLarge, "message is larger than %d bytes", limit))
 			return
 		}
-		writeError(w, amx.Errorf(amx.ReasonSchemaInvalid, "cannot read the body: %v", err))
+		WriteError(w, amx.Errorf(amx.ReasonSchemaInvalid, "cannot read the body: %v", err))
 		return
 	}
 	res, e := s.Receive(r.Context(), body)
 	if e != nil {
-		writeError(w, e)
+		WriteError(w, e)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	jsonio.Write(w, http.StatusOK, res)
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxStatusBytes))
 	if err != nil {
-		writeError(w, amx.Errorf(amx.ReasonSchemaInvalid, "status report too large or unreadable"))
+		WriteError(w, amx.Errorf(amx.ReasonSchemaInvalid, "status report too large or unreadable"))
 		return
 	}
 	if e := s.ReceiveStatus(r.Context(), body); e != nil {
-		writeError(w, e)
+		WriteError(w, e)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -301,13 +307,13 @@ func (s *Server) ReceiveStatus(ctx context.Context, body []byte) *amx.Error {
 		return amx.AsError(err)
 	}
 	domain := amx.DomainOf(rep.Recipient)
-	srv, err := s.Resolver.Lookup(ctx, domain)
+	srv, err := s.Resolver.Server(ctx, domain, "")
 	if err != nil {
 		return discoveryFailure(domain, err)
 	}
 	err = rep.Verify(srv.Keys)
 	if errors.Is(err, amx.ErrUnknownKey) {
-		if srv, err = s.Resolver.Refresh(ctx, domain); err != nil {
+		if srv, err = s.Resolver.RefreshServer(ctx, domain, ""); err != nil {
 			return discoveryFailure(domain, err)
 		}
 		err = rep.Verify(srv.Keys)
@@ -324,7 +330,7 @@ func (s *Server) ReceiveStatus(ctx context.Context, body []byte) *amx.Error {
 func (s *Server) files(w http.ResponseWriter, r *http.Request) {
 	f, err := s.Provider.File(r.Context(), r.PathValue("id"))
 	if err != nil {
-		writeError(w, s.providerError("file", err))
+		WriteError(w, s.providerError("file", err))
 		return
 	}
 	defer f.Body.Close()
@@ -346,23 +352,21 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request) {
 func (s *Server) inboxes(w http.ResponseWriter, r *http.Request) {
 	addr := r.PathValue("address")
 	if _, err := amx.ParseAddress(addr); err != nil {
-		writeError(w, amx.Errorf(amx.ReasonUnknownRecipient, "no such mailbox"))
+		WriteError(w, amx.Errorf(amx.ReasonUnknownRecipient, "no such mailbox"))
 		return
 	}
 	info, err := s.Provider.Inbox(r.Context(), addr)
 	if err != nil {
-		writeError(w, s.providerError("inbox", err))
+		WriteError(w, s.providerError("inbox", err))
 		return
 	}
 	w.Header().Set("Cache-Control", "max-age=300")
-	writeJSON(w, http.StatusOK, info)
+	jsonio.Write(w, http.StatusOK, info)
 }
 
 // WriteError writes an AMX error answer, with Retry-After for temporary
 // errors.
-func WriteError(w http.ResponseWriter, e *amx.Error) { writeError(w, e) }
-
-func writeError(w http.ResponseWriter, e *amx.Error) {
+func WriteError(w http.ResponseWriter, e *amx.Error) {
 	if e.Reason.Temporary() {
 		retry := e.RetryAfter
 		if retry <= 0 {
@@ -374,13 +378,5 @@ func writeError(w http.ResponseWriter, e *amx.Error) {
 	if code == 0 {
 		code = http.StatusBadRequest
 	}
-	writeJSON(w, code, e.Body())
-}
-
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+	jsonio.Write(w, code, e.Body())
 }

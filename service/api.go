@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -9,12 +8,11 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	amx "github.com/ANLTD/amx-core"
 	"github.com/ANLTD/amx-core/discovery"
-	"github.com/ANLTD/amx-core/outbound"
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 const maxRequestBytes = 8 << 20
@@ -24,7 +22,7 @@ func (s *Service) auth(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeJSON(w, http.StatusUnauthorized, errorBody{Error: &apiError{Reason: "UNAUTHORIZED", Message: "wrong or missing token"}})
+			jsonio.Write(w, http.StatusUnauthorized, errorBody{Error: &apiError{Reason: "UNAUTHORIZED", Message: "wrong or missing token"}})
 			return
 		}
 		h(w, r)
@@ -42,7 +40,7 @@ func fail(w http.ResponseWriter, code int, e *amx.Error) {
 		code = http.StatusServiceUnavailable
 		w.Header().Set("Retry-After", strconv.Itoa(max(int(e.RetryAfter/time.Second), 1)))
 	}
-	writeJSON(w, code, errorBody{Error: toAPIError(e)})
+	jsonio.Write(w, code, errorBody{Error: toAPIError(e)})
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -54,25 +52,14 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// Attempt says which attempt of a send this is.
-type attempt struct {
-	// Attempt is 1 for the first attempt, 2 for the first retry, ...
-	Attempt int `json:"attempt"`
-	// FirstAttemptAt is when the first attempt was made. Default: now.
-	FirstAttemptAt *time.Time `json:"firstAttemptAt"`
-}
-
-func (a attempt) normalize(now time.Time) (int, time.Time) {
-	n, first := max(a.Attempt, 1), now
-	if a.FirstAttemptAt != nil && !a.FirstAttemptAt.IsZero() {
-		first = *a.FirstAttemptAt
-	}
-	return n, first
-}
-
 type sendRequest struct {
 	Message    json.RawMessage `json:"message"`
 	Recipients []string        `json:"recipients"`
+	// Selector makes this service sign as a sending server of the domain
+	// of from (spec: Sending servers): the domain has the record
+	// <selector>._amx.<domain> pointing to this server. Empty: this
+	// service is the server of that domain.
+	Selector string `json:"selector"`
 	attempt
 }
 
@@ -105,82 +92,13 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.cfg.Now()
-	m, err := amx.DecodeMessage(req.Message)
-	if err != nil {
-		fail(w, http.StatusBadRequest, amx.Errorf(amx.ReasonSchemaInvalid, "message: %v", err))
-		return
-	}
-	if !hasServerSignature(m) {
-		if m.V == "" {
-			m.V = amx.Version
-		}
-		if m.MessageID == "" {
-			m.MessageID = amx.NewMessageID()
-		}
-		if m.CreatedAt.IsZero() {
-			m.CreatedAt = now
-		}
-		if err := m.Sign(amx.ByServer, s.cfg.Key); err != nil {
-			fail(w, http.StatusBadRequest, amx.AsError(err))
-			return
-		}
-	}
-	signedBytes, err := m.Bytes()
-	if err == nil {
-		m, err = amx.ParseMessage(signedBytes)
-	}
+	m, err := s.prepareMessage(req.Message, req.Selector, now)
 	if err != nil {
 		fail(w, http.StatusBadRequest, amx.AsError(err))
 		return
 	}
-	n, first := req.attempt.normalize(now)
-
-	ans := sendAnswer{Message: signedBytes, Recipients: []recipientResult{}, Attempt: n}
-	var retryAfter time.Duration
-	var pending []int
-	for _, d := range s.sender.Deliver(r.Context(), m, req.Recipients...) {
-		for _, to := range d.Recipients {
-			rr := recipientResult{To: to, Server: d.Host}
-			switch {
-			case d.Temporary():
-				rr.Status, rr.Error = "pending", toAPIError(d.Err)
-				retryAfter = max(retryAfter, d.Err.RetryAfter)
-				pending = append(pending, len(ans.Recipients))
-			case d.Err != nil:
-				rr.Status, rr.Error = "rejected", toAPIError(d.Err)
-			default:
-				for _, res := range d.Results {
-					if amx.SameAddress(res.To, to) {
-						rr.Status = res.Status
-						if res.Error != nil {
-							rr.Error = toAPIError(res.Error.AsError())
-						}
-					}
-				}
-			}
-			ans.Recipients = append(ans.Recipients, rr)
-		}
-	}
-	if len(pending) > 0 {
-		if next, ok := outbound.Retry(first, now, n, retryAfter); ok {
-			ans.RetryAt = &next
-		} else {
-			for _, i := range pending {
-				ans.Recipients[i].Status = "rejected"
-				ans.Recipients[i].Error.Message = "gave up after 3 days: " + ans.Recipients[i].Error.Message
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, ans)
-}
-
-func hasServerSignature(m *amx.Message) bool {
-	for _, sig := range m.Sig {
-		if sig.By == amx.ByServer {
-			return true
-		}
-	}
-	return false
+	deliveries := s.sender.Deliver(r.Context(), m, req.Recipients...)
+	jsonio.Write(w, http.StatusOK, sendAnswerFor(m.Raw(), deliveries, req.attempt, now))
 }
 
 type statusSendRequest struct {
@@ -189,6 +107,10 @@ type statusSendRequest struct {
 	// Sender is the from address (or domain) of the reported message:
 	// the report goes to the server of its domain.
 	Sender string `json:"sender"`
+	// Selector is the selector of the reported message (the store webhook
+	// gives it): the report goes to the sending server
+	// <selector>._amx.<domain> that signed it.
+	Selector string `json:"selector"`
 	attempt
 }
 
@@ -202,68 +124,25 @@ type statusSendAnswer struct {
 }
 
 // sendStatus signs a status report (unless it is signed) and sends it to
-// the server of the sender's domain.
+// the server that signed the reported message.
 func (s *Service) sendStatus(w http.ResponseWriter, r *http.Request) {
 	var req statusSendRequest
 	if !decode(w, r, &req) {
 		return
 	}
 	now := s.cfg.Now()
-	var rep amx.StatusReport
-	var fields struct {
-		V         string          `json:"v"`
-		MessageID string          `json:"messageId"`
-		Recipient string          `json:"recipient"`
-		Status    string          `json:"status"`
-		At        *time.Time      `json:"at"`
-		Reason    string          `json:"reason"`
-		Sig       []amx.Signature `json:"sig"`
-	}
-	if err := json.Unmarshal(req.Report, &fields); err != nil {
-		fail(w, http.StatusBadRequest, amx.Errorf(amx.ReasonSchemaInvalid, "report: %v", err))
-		return
-	}
-	rep = amx.StatusReport{V: fields.V, MessageID: fields.MessageID, Recipient: fields.Recipient,
-		Status: amx.DeliveryStatus(fields.Status), Reason: amx.Reason(fields.Reason), Sig: fields.Sig, At: now}
-	if fields.At != nil {
-		rep.At = *fields.At
-	}
-	if rep.V == "" {
-		rep.V = amx.Version
-	}
-	if len(rep.Sig) == 0 {
-		if err := rep.Sign(s.cfg.Key); err != nil {
-			fail(w, http.StatusBadRequest, amx.AsError(err))
-			return
-		}
-	}
-	b, err := rep.Bytes()
-	if err == nil {
-		_, err = amx.ParseStatusReport(b)
-	}
+	rep, err := s.prepareReport(req.Report, now)
 	if err != nil {
 		fail(w, http.StatusBadRequest, amx.AsError(err))
 		return
 	}
-	domain := req.Sender
-	if strings.Contains(domain, "@@") {
-		domain = amx.DomainOf(domain)
-	}
-	if amx.CheckDomain(domain) != nil {
-		fail(w, http.StatusBadRequest, amx.Errorf(amx.ReasonSchemaInvalid, "sender: not an address or domain"))
+	domain, err := reportDomain(req.Sender, req.Selector)
+	if err != nil {
+		fail(w, http.StatusBadRequest, amx.AsError(err))
 		return
 	}
-	n, first := req.attempt.normalize(now)
-	ans := statusSendAnswer{Report: b, Status: "sent", Attempt: n}
-	if e := s.sender.SendStatus(r.Context(), &rep, domain); e != nil {
-		ans.Status, ans.Error = "rejected", toAPIError(e)
-		if e.Reason.Temporary() {
-			if next, ok := outbound.Retry(first, now, n, e.RetryAfter); ok {
-				ans.Status, ans.RetryAt = "pending", &next
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, ans)
+	e := s.sender.SendStatus(r.Context(), rep, domain, req.Selector)
+	jsonio.Write(w, http.StatusOK, statusAnswerFor(rep.Raw(), e, req.attempt, now))
 }
 
 type fetchRequest struct {
@@ -318,7 +197,7 @@ func (s *Service) fetchFile(w http.ResponseWriter, r *http.Request) {
 
 // inbox reads the public information of a mailbox on another server.
 func (s *Service) inbox(w http.ResponseWriter, r *http.Request) {
-	info, err := s.cfg.Resolver.Inbox(r.Context(), r.PathValue("address"), false)
+	info, err := s.cfg.Resolver.Inbox(r.Context(), r.PathValue("address"), "")
 	if err != nil {
 		var e *amx.Error
 		if errors.As(err, &e) {
@@ -332,26 +211,5 @@ func (s *Service) inbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, amx.Errorf(amx.ReasonUnknownRecipient, "%v", err))
 		return
 	}
-	writeJSON(w, http.StatusOK, info)
-}
-
-func marshal(v any) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
-}
-
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	b, err := marshal(v)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_, _ = w.Write(append(b, '\n'))
+	jsonio.Write(w, http.StatusOK, info)
 }

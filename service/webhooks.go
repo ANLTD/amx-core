@@ -12,6 +12,7 @@ import (
 	amx "github.com/ANLTD/amx-core"
 	"github.com/ANLTD/amx-core/discovery"
 	"github.com/ANLTD/amx-core/inbound"
+	"github.com/ANLTD/amx-core/internal/jsonio"
 	"github.com/ANLTD/amx-core/outbound"
 )
 
@@ -57,6 +58,9 @@ type checkAnswer struct {
 type storeRequest struct {
 	Message    json.RawMessage `json:"message"`
 	Recipients []string        `json:"recipients"`
+	// Selector is the selector the server signature names, when a sending
+	// server signed the message. Send it back with status reports.
+	Selector string `json:"selector,omitempty"`
 }
 
 type statusRequest struct {
@@ -89,7 +93,7 @@ func (p *webhooks) Check(ctx context.Context, m *amx.Message) (*inbound.Check, e
 }
 
 func (p *webhooks) Store(ctx context.Context, m *amx.Message, recipients []string) error {
-	return p.call(ctx, http.MethodPost, "/store", storeRequest{Message: m.Raw(), Recipients: recipients}, nil)
+	return p.call(ctx, http.MethodPost, "/store", storeRequest{Message: m.Raw(), Recipients: recipients, Selector: m.ServerSelector()}, nil)
 }
 
 func (p *webhooks) Inbox(ctx context.Context, address string) (*amx.InboxInfo, error) {
@@ -136,7 +140,7 @@ func (p *webhooks) Status(ctx context.Context, r *amx.StatusReport) error {
 func (p *webhooks) request(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var rd io.Reader
 	if body != nil {
-		b, err := marshal(body)
+		b, err := jsonio.Marshal(body)
 		if err != nil {
 			return nil, err
 		}

@@ -1,5 +1,6 @@
 // Package discovery finds the AMX server of a domain and reads what it
-// publishes: the DNS record _amx.<domain>, the discovery document
+// publishes: the DNS record _amx.<domain> and the records of sending
+// servers <selector>._amx.<domain>, the discovery document
 // /.well-known/amx.json with the server keys, and mailbox information
 // (GET /inboxes/{address}). Results are cached as the specification says:
 // DNS answers for their TTL, documents by their HTTP caching headers.
@@ -41,7 +42,7 @@ type Resolver struct {
 	// minutes.
 	InboxTTL time.Duration
 	// MinRefetch is the shortest time between two forced fetches of one
-	// document (Refresh), so that messages with unknown key IDs cannot
+	// document (RefreshServer, RefreshInbox), so that messages with unknown key IDs cannot
 	// make the resolver fetch a document for every message. Default 1
 	// minute.
 	MinRefetch time.Duration
@@ -59,6 +60,13 @@ type cached[T any] struct {
 	value   T
 	expires time.Time
 	fetched time.Time
+}
+
+// fresh reports whether the cached value may be used at now: it has not
+// expired and, when a refetch is forced, it was fetched less than
+// minRefetch ago.
+func (c cached[T]) fresh(now time.Time, force bool, minRefetch time.Duration) bool {
+	return now.Before(c.expires) && (!force || now.Sub(c.fetched) < minRefetch)
 }
 
 // Server is the AMX server of a domain.
@@ -127,38 +135,58 @@ func (r *Resolver) init() {
 	})
 }
 
-// Host returns the host name of the AMX server of domain: the server tag
-// of the one _amx record that starts with v=amx1, or the domain itself
-// when there is no such record (spec: Discovery, DNS record).
-func (r *Resolver) Host(ctx context.Context, domain string) (string, error) {
+// ErrNoSendingServer is in the chain of the error Host returns when
+// <selector>._amx.<domain> has no valid record. It is not temporary.
+var ErrNoSendingServer = errors.New("no sending server record")
+
+// Every method below takes a domain (or an address) and a selector. With
+// selector "" it is about the server of the domain, named by the _amx
+// record or the domain itself (spec: Discovery). With a selector it is
+// about the sending server of <selector>._amx.<domain>, the selector that
+// the server signature of a message names (amx.Message.ServerSelector,
+// spec: Sending servers).
+
+// Host returns the host name of the server of domain, or with a selector
+// of its sending server. A selector without a valid record names no
+// server: the error wraps ErrNoSendingServer.
+func (r *Resolver) Host(ctx context.Context, domain, selector string) (string, error) {
 	r.init()
 	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
 	if err := amx.CheckDomain(domain); err != nil {
 		return "", &Error{Domain: domain, Err: err}
 	}
+	name := "_amx." + domain
+	if selector != "" {
+		if err := amx.CheckSelector(selector); err != nil {
+			return "", &Error{Domain: domain, Err: err}
+		}
+		name = selector + "." + name
+	}
 	now := r.Now()
 	r.mu.Lock()
-	c, ok := r.hosts[domain]
+	c, ok := r.hosts[name]
 	r.mu.Unlock()
-	if ok && now.Before(c.expires) {
-		return c.value, nil
-	}
-	records, err := r.LookupTXT(ctx, "_amx."+domain)
-	if err != nil {
-		var dnsErr *net.DNSError
-		if !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
-			return "", &Error{Domain: domain, Temporary: true, Err: err}
+	if !ok || !now.Before(c.expires) {
+		records, err := r.LookupTXT(ctx, name)
+		if err != nil {
+			var dnsErr *net.DNSError
+			if !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
+				return "", &Error{Domain: domain, Temporary: true, Err: err}
+			}
+			records = nil
 		}
-		records = nil
+		c = cached[string]{value: ParseRecords(records), expires: now.Add(r.DNSTTL), fetched: now}
+		if c.value == "" && selector == "" {
+			c.value = domain
+		}
+		r.mu.Lock()
+		r.hosts[name] = c
+		r.mu.Unlock()
 	}
-	host := ParseRecords(records)
-	if host == "" {
-		host = domain
+	if c.value == "" {
+		return "", &Error{Domain: domain, Err: fmt.Errorf("%w %s", ErrNoSendingServer, name)}
 	}
-	r.mu.Lock()
-	r.hosts[domain] = cached[string]{value: host, expires: now.Add(r.DNSTTL), fetched: now}
-	r.mu.Unlock()
-	return host, nil
+	return c.value, nil
 }
 
 // ParseRecords returns the server named by the TXT records of _amx.<domain>,
@@ -187,21 +215,21 @@ func ParseRecords(records []string) string {
 	return server
 }
 
-// Lookup returns the server of domain with its discovery document, from
-// the cache when it is fresh.
-func (r *Resolver) Lookup(ctx context.Context, domain string) (*Server, error) {
-	return r.lookup(ctx, domain, false)
+// Server returns the server of domain (or its sending server) with its
+// discovery document, from the cache when it is fresh.
+func (r *Resolver) Server(ctx context.Context, domain, selector string) (*Server, error) {
+	return r.server(ctx, domain, selector, false)
 }
 
-// Refresh fetches the discovery document of domain's server again, unless
-// it was fetched less than MinRefetch ago. A server calls it once when a
+// RefreshServer is Server with the document fetched again, unless it was
+// fetched less than MinRefetch ago. A server calls it once when a
 // signature names a key that is not in the cached document (spec: Caching).
-func (r *Resolver) Refresh(ctx context.Context, domain string) (*Server, error) {
-	return r.lookup(ctx, domain, true)
+func (r *Resolver) RefreshServer(ctx context.Context, domain, selector string) (*Server, error) {
+	return r.server(ctx, domain, selector, true)
 }
 
-func (r *Resolver) lookup(ctx context.Context, domain string, force bool) (*Server, error) {
-	host, err := r.Host(ctx, domain)
+func (r *Resolver) server(ctx context.Context, domain, selector string, force bool) (*Server, error) {
+	host, err := r.Host(ctx, domain, selector)
 	if err != nil {
 		return nil, err
 	}
@@ -209,15 +237,13 @@ func (r *Resolver) lookup(ctx context.Context, domain string, force bool) (*Serv
 	r.mu.Lock()
 	c, ok := r.servers[host]
 	r.mu.Unlock()
-	if ok && now.Before(c.expires) && (!force || now.Sub(c.fetched) < r.MinRefetch) {
+	if ok && c.fresh(now, force, r.MinRefetch) {
 		return c.value, nil
 	}
-	var doc amx.Discovery
+	var doc *amx.Discovery
 	ttl, err := r.get(ctx, "https://"+host+wellKnownPath, domain, func(b []byte) error {
 		d, err := amx.ParseDiscovery(b)
-		if err == nil {
-			doc = *d
-		}
+		doc = d
 		return err
 	})
 	if err != nil {
@@ -227,7 +253,7 @@ func (r *Resolver) lookup(ctx context.Context, domain string, force bool) (*Serv
 	if err != nil {
 		return nil, &Error{Domain: domain, Err: err}
 	}
-	s := &Server{Host: host, Doc: &doc, Keys: keys}
+	s := &Server{Host: host, Doc: doc, Keys: keys}
 	r.mu.Lock()
 	r.servers[host] = cached[*Server]{value: s, expires: now.Add(ttl), fetched: now}
 	r.mu.Unlock()
@@ -235,25 +261,36 @@ func (r *Resolver) lookup(ctx context.Context, domain string, force bool) (*Serv
 }
 
 // Inbox returns the public information of a mailbox on another server:
-// GET {api}/inboxes/{address}. A mailbox that does not exist gives an
-// *amx.Error with UNKNOWN_RECIPIENT. With force, the information is
-// fetched again (at most once per MinRefetch), for a client signature
-// with an unknown key.
-func (r *Resolver) Inbox(ctx context.Context, address string, force bool) (*amx.InboxInfo, error) {
+// GET {api}/inboxes/{address}, asked from the server of the address's
+// domain, or with a selector from its sending server, which gives the
+// client keys of a message it signed (spec: Verifying a message, step 4).
+// A mailbox that does not exist gives an *amx.Error with
+// UNKNOWN_RECIPIENT.
+func (r *Resolver) Inbox(ctx context.Context, address, selector string) (*amx.InboxInfo, error) {
+	return r.inbox(ctx, address, selector, false)
+}
+
+// RefreshInbox is Inbox with the information fetched again (at most once
+// per MinRefetch), for a client signature with an unknown key.
+func (r *Resolver) RefreshInbox(ctx context.Context, address, selector string) (*amx.InboxInfo, error) {
+	return r.inbox(ctx, address, selector, true)
+}
+
+func (r *Resolver) inbox(ctx context.Context, address, selector string, force bool) (*amx.InboxInfo, error) {
 	a, err := amx.ParseAddress(address)
 	if err != nil {
 		return nil, amx.Errorf(amx.ReasonSchemaInvalid, "invalid address %q: %v", address, err)
 	}
-	key := a.Canonical()
+	key := selector + " " + a.Canonical()
 	r.init()
 	now := r.Now()
 	r.mu.Lock()
 	c, ok := r.inboxes[key]
 	r.mu.Unlock()
-	if ok && now.Before(c.expires) && (!force || now.Sub(c.fetched) < r.MinRefetch) {
+	if ok && c.fresh(now, force, r.MinRefetch) {
 		return c.value, nil
 	}
-	s, err := r.Lookup(ctx, a.Domain)
+	s, err := r.Server(ctx, a.Domain, selector)
 	if err != nil {
 		return nil, err
 	}

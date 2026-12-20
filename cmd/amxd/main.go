@@ -25,7 +25,7 @@ import (
 	"github.com/ANLTD/amx-core/service"
 )
 
-// version is set at build time: -ldflags "-X main.version=v0.1.0".
+// version is set at build time: -ldflags "-X main.version=v0.2.0".
 var version = "dev"
 
 const usage = `amxd runs the AMX core as a service.

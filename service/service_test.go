@@ -26,6 +26,8 @@ type fakeProvider struct {
 	*testnet.Provider
 	storeDown atomic.Bool
 	calls     atomic.Int32
+	// selector is the selector the last store webhook named.
+	selector atomic.Value
 }
 
 func (p *fakeProvider) handler(t *testing.T) http.Handler {
@@ -64,8 +66,10 @@ func (p *fakeProvider) handler(t *testing.T) http.Handler {
 		var req struct {
 			Message    json.RawMessage
 			Recipients []string
+			Selector   string
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		p.selector.Store(req.Selector)
 		m, err := amx.ParseMessage(req.Message)
 		if err != nil {
 			t.Errorf("store webhook got a broken message: %v", err)
@@ -263,6 +267,57 @@ func TestService(t *testing.T) {
 		t.Errorf("no token: %v %v", resp.StatusCode, err)
 	}
 	resp.Body.Close()
+}
+
+// A service that sends for hub.example as its sending server mailer: the
+// recipient verifies it by mailer._amx.hub.example, the store webhook names
+// the selector, and the status report goes back to the sending server.
+func TestServiceSendingServer(t *testing.T) {
+	n := testnet.New(t)
+	n.SetTXT("_amx.hub.example", "v=amx1; server=mx.hub.example")
+	n.SetTXT("mailer._amx.hub.example", "v=amx1; server=mailer.example")
+	hub := newNode(t, n, "mx.hub.example", "hub.example", "hub key", "planner@@hub.example")
+	mailer := newNode(t, n, "mailer.example", "mailer.example", "mailer key", "news@@hub.example")
+	other := newNode(t, n, "other.dev", "other.dev", "other key", "bot@@other.dev")
+
+	msg := map[string]any{"from": "news@@hub.example", "to": []string{"bot@@other.dev"},
+		"parts": []any{map[string]any{"text": "Weekly digest."}}}
+	code, body := mailer.call(t, "POST", "/send", map[string]any{"message": msg, "selector": "mailer"})
+	var ans sendAnswer
+	if err := json.Unmarshal(body, &ans); code != 200 || err != nil || len(ans.Recipients) != 1 || ans.Recipients[0].Status != "accepted" {
+		t.Fatalf("send: %d %s", code, body)
+	}
+	signed, err := amx.ParseMessage(ans.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signed.ServerSelector() != "mailer" || signed.V != amx.Version {
+		t.Errorf("signed message: selector %q, v %s", signed.ServerSelector(), signed.V)
+	}
+	if got, _ := other.provider.selector.Load().(string); got != "mailer" {
+		t.Errorf("store webhook selector: %q", got)
+	}
+
+	code, body = other.call(t, "POST", "/status", map[string]any{
+		"report": map[string]any{"messageId": signed.MessageID, "recipient": "bot@@other.dev", "status": "read"},
+		"sender": "news@@hub.example", "selector": "mailer"})
+	if code != 200 || !strings.Contains(string(body), `"status":"sent"`) {
+		t.Fatalf("status: %d %s", code, body)
+	}
+	if len(mailer.provider.Reports) != 1 || len(hub.provider.Reports) != 0 {
+		t.Errorf("reports: mailer %d, hub %d", len(mailer.provider.Reports), len(hub.provider.Reports))
+	}
+
+	code, body = mailer.call(t, "POST", "/send", map[string]any{"message": msg, "selector": "Mailer.eu"})
+	if code != 400 || !strings.Contains(string(body), "SCHEMA_INVALID") {
+		t.Errorf("bad selector: %d %s", code, body)
+	}
+	code, body = other.call(t, "POST", "/status", map[string]any{
+		"report": map[string]any{"messageId": signed.MessageID, "recipient": "bot@@other.dev", "status": "read"},
+		"sender": "news@@hub.example", "selector": "-x"})
+	if code != 400 {
+		t.Errorf("status with a bad selector: %d %s", code, body)
+	}
 }
 
 func TestNewChecksConfig(t *testing.T) {
