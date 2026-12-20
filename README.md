@@ -108,8 +108,9 @@ go test ./...
 ```
 
 - Conformance with every example of the specification (`testdata/amx-protocol-v0.2/examples.json`): valid documents pass, every broken document is rejected, the JCS test vector matches, and signing with the specification's test keys gives the exact example signatures.
-- Two servers on loopback with post-quantum TLS: delivery, accepted once, policy, expired messages, bad signatures, key change, client signatures, status reports, files, temporary failures, sending servers (selector record, status back to the sending server, record removed).
+- Two servers on loopback with post-quantum TLS: delivery, accepted once, policy, expired messages, bad signatures, key change, client signatures, status reports, files, temporary failures, sending servers (selector record, status back to the sending server, files on the sending server, record removed).
 - Two amxd services with test providers, over the internal API and the webhooks.
+- The send and status logic of amxd without HTTP: answers per recipient, retries, giving up after 3 days.
 
 ## Contributing
 
