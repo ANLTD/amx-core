@@ -268,8 +268,9 @@ func Retry(first, now time.Time, attempts int, retryAfter time.Duration) (next t
 }
 
 // FetchFile downloads the file of a url part of m into w and checks its
-// size and SHA-256 (spec: Files). The URL must be HTTPS on the server of the
-// sender's domain, so a message cannot make the recipient server fetch
+// size and SHA-256 (spec: Files). The URL must be HTTPS on the server that
+// signed m (the server of the sender's domain, or the sending server its
+// selector names), so a message cannot make the recipient server fetch
 // other addresses. maxBytes is this server's file limit.
 //
 // w receives the bytes before they are checked: on error, discard what it
@@ -288,7 +289,7 @@ func (s *Sender) FetchFile(ctx context.Context, m *amx.Message, p amx.Part, maxB
 	if err != nil || u.Scheme != "https" {
 		return amx.Errorf(amx.ReasonFileNotAvailable, "file URL is not HTTPS")
 	}
-	host, err := s.Resolver.Host(ctx, amx.DomainOf(m.From), "")
+	host, err := s.Resolver.Host(ctx, amx.DomainOf(m.From), m.ServerSelector())
 	if err != nil {
 		return discoveryError(err)
 	}

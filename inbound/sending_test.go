@@ -1,7 +1,10 @@
 package inbound_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 	"time"
 
@@ -85,6 +88,39 @@ func TestSendingServer(t *testing.T) {
 	w.clock.Add(6 * time.Minute)
 	if _, e := send(w.message(t, "news@@hub.example", "bot@@other.dev"), "mailer", mailer.key); e == nil || e.Reason != amx.ReasonSignatureInvalid {
 		t.Errorf("record removed: %v", e)
+	}
+}
+
+// The files of a message signed by a sending server are on that server.
+func TestSendingServerFiles(t *testing.T) {
+	w := newWorld(t)
+	mailer := w.withMailer(t)
+	ctx := context.Background()
+	content := []byte("%PDF-1.7 newsletter")
+	sum := sha256.Sum256(content)
+	mailer.provider.Files["f_news"] = content
+	w.hub.provider.Files["f_news"] = content
+
+	m := w.message(t, "news@@hub.example", "bot@@other.dev")
+	m.FilesAvailableUntil = m.CreatedAt.Add(amx.MinFilesAvailable)
+	m.Parts = append(m.Parts,
+		amx.FilePart("https://mailer.example/amx/files/f_news", hex.EncodeToString(sum[:]), int64(len(content)), "application/pdf", "n.pdf"),
+		amx.FilePart("https://mx.hub.example/amx/files/f_news", hex.EncodeToString(sum[:]), int64(len(content)), "application/pdf", "n.pdf"),
+	)
+	if err := m.SignAsSendingServer("mailer", mailer.key); err != nil {
+		t.Fatal(err)
+	}
+	if d := one(t, mailer.sender.Deliver(ctx, m)); d.Err != nil {
+		t.Fatal(d.Err)
+	}
+	got, _ := amx.ParseMessage(w.other.provider.Raw["news@@hub.example "+m.MessageID])
+	var buf bytes.Buffer
+	if e := w.other.sender.FetchFile(ctx, got, got.Parts[1], amx.MinFileBytes, &buf); e != nil || !bytes.Equal(buf.Bytes(), content) {
+		t.Errorf("file on the sending server: %v", e)
+	}
+	// The server of hub.example did not sign this message.
+	if e := w.other.sender.FetchFile(ctx, got, got.Parts[2], amx.MinFileBytes, &bytes.Buffer{}); e == nil || e.Reason != amx.ReasonFileNotAvailable {
+		t.Errorf("file on another server: %v", e)
 	}
 }
 
