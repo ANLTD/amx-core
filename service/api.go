@@ -339,7 +339,7 @@ func (s *Service) fetchFile(w http.ResponseWriter, r *http.Request) {
 
 // inbox reads the public information of a mailbox on another server.
 func (s *Service) inbox(w http.ResponseWriter, r *http.Request) {
-	info, err := s.cfg.Resolver.Inbox(r.Context(), r.PathValue("address"), false)
+	info, err := s.cfg.Resolver.Inbox(r.Context(), r.PathValue("address"), "")
 	if err != nil {
 		var e *amx.Error
 		if errors.As(err, &e) {

@@ -189,14 +189,14 @@ func (s *Server) Receive(ctx context.Context, body []byte) (*amx.DeliveryResults
 
 func (s *Server) verifyServer(ctx context.Context, m *amx.Message) *amx.Error {
 	domain, selector := amx.DomainOf(m.From), m.ServerSelector()
-	srv, err := s.Resolver.Sender(ctx, domain, selector, false)
+	srv, err := s.Resolver.Server(ctx, domain, selector)
 	if err != nil {
 		return discoveryFailure(domain, err)
 	}
 	err = m.VerifyServer(srv.Keys)
 	if errors.Is(err, amx.ErrUnknownKey) {
 		// The sender may have changed keys: fetch its document again once.
-		if srv, err = s.Resolver.Sender(ctx, domain, selector, true); err != nil {
+		if srv, err = s.Resolver.RefreshServer(ctx, domain, selector); err != nil {
 			return discoveryFailure(domain, err)
 		}
 		err = m.VerifyServer(srv.Keys)
@@ -212,7 +212,11 @@ func (s *Server) verifyClient(ctx context.Context, m *amx.Message) *amx.Error {
 		return nil
 	}
 	keys := func(force bool) ([]amx.PublicKey, *amx.Error) {
-		info, err := s.Resolver.SenderInbox(ctx, m.From, m.ServerSelector(), force)
+		inbox := s.Resolver.Inbox
+		if force {
+			inbox = s.Resolver.RefreshInbox
+		}
+		info, err := inbox(ctx, m.From, m.ServerSelector())
 		if err != nil {
 			var e *amx.Error
 			if errors.As(err, &e) {
@@ -303,13 +307,13 @@ func (s *Server) ReceiveStatus(ctx context.Context, body []byte) *amx.Error {
 		return amx.AsError(err)
 	}
 	domain := amx.DomainOf(rep.Recipient)
-	srv, err := s.Resolver.Lookup(ctx, domain)
+	srv, err := s.Resolver.Server(ctx, domain, "")
 	if err != nil {
 		return discoveryFailure(domain, err)
 	}
 	err = rep.Verify(srv.Keys)
 	if errors.Is(err, amx.ErrUnknownKey) {
-		if srv, err = s.Resolver.Refresh(ctx, domain); err != nil {
+		if srv, err = s.Resolver.RefreshServer(ctx, domain, ""); err != nil {
 			return discoveryFailure(domain, err)
 		}
 		err = rep.Verify(srv.Keys)

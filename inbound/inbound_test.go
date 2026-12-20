@@ -388,7 +388,7 @@ func TestInbox(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
 	w.other.provider.Mailboxes["bot@@other.dev"].Tools = []amx.Tool{{Name: "sales_report", InputSchema: []byte(`{"type":"object"}`)}}
-	info, err := w.hub.server.Resolver.Inbox(ctx, "Bot@@Other.dev", false)
+	info, err := w.hub.server.Resolver.Inbox(ctx, "Bot@@Other.dev", "")
 	if err != nil || info.Address != "bot@@other.dev" || len(info.Tools) != 1 || info.ClientKeys == nil {
 		t.Fatalf("%+v %v", info, err)
 	}
@@ -397,10 +397,10 @@ func TestInbox(t *testing.T) {
 	}
 	// Characters of an address that need escaping in a path.
 	w.other.provider.Mailboxes["a/b+c?d@@other.dev"] = &amx.InboxInfo{Address: "a/b+c?d@@other.dev"}
-	if info, err := w.hub.server.Resolver.Inbox(ctx, "a/b+c?d@@other.dev", false); err != nil || info.Address != "a/b+c?d@@other.dev" {
+	if info, err := w.hub.server.Resolver.Inbox(ctx, "a/b+c?d@@other.dev", ""); err != nil || info.Address != "a/b+c?d@@other.dev" {
 		t.Errorf("escaped address: %+v %v", info, err)
 	}
-	_, err = w.hub.server.Resolver.Inbox(ctx, "nobody@@other.dev", false)
+	_, err = w.hub.server.Resolver.Inbox(ctx, "nobody@@other.dev", "")
 	if amx.ReasonOf(err) != amx.ReasonUnknownRecipient {
 		t.Errorf("unknown mailbox: %v", err)
 	}

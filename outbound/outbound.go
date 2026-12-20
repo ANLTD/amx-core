@@ -84,7 +84,7 @@ func (s *Sender) Deliver(ctx context.Context, m *amx.Message, recipients ...stri
 	var order []string
 	for _, to := range recipients {
 		domain := amx.DomainOf(to)
-		host, err := s.Resolver.Host(ctx, domain)
+		host, err := s.Resolver.Host(ctx, domain, "")
 		if err != nil {
 			out = append(out, Delivery{Host: domain, Recipients: []string{to}, Err: discoveryError(err)})
 			continue
@@ -106,7 +106,7 @@ func (s *Sender) Deliver(ctx context.Context, m *amx.Message, recipients ...stri
 }
 
 func (s *Sender) deliver(ctx context.Context, body []byte, version string, recipients []string) ([]amx.Result, *amx.Error) {
-	srv, err := s.Resolver.Lookup(ctx, amx.DomainOf(recipients[0]))
+	srv, err := s.Resolver.Server(ctx, amx.DomainOf(recipients[0]), "")
 	if err != nil {
 		return nil, discoveryError(err)
 	}
@@ -146,7 +146,7 @@ func (s *Sender) SendStatus(ctx context.Context, r *amx.StatusReport, senderDoma
 	if err != nil {
 		return amx.Errorf(amx.ReasonSchemaInvalid, "%v", err)
 	}
-	srv, err := s.Resolver.Sender(ctx, senderDomain, selector, false)
+	srv, err := s.Resolver.Server(ctx, senderDomain, selector)
 	if err != nil {
 		return discoveryError(err)
 	}
@@ -288,7 +288,7 @@ func (s *Sender) FetchFile(ctx context.Context, m *amx.Message, p amx.Part, maxB
 	if err != nil || u.Scheme != "https" {
 		return amx.Errorf(amx.ReasonFileNotAvailable, "file URL is not HTTPS")
 	}
-	host, err := s.Resolver.Host(ctx, amx.DomainOf(m.From))
+	host, err := s.Resolver.Host(ctx, amx.DomainOf(m.From), "")
 	if err != nil {
 		return discoveryError(err)
 	}
