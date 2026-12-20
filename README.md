@@ -1,6 +1,6 @@
 # amx-core
 
-The core of [AMX (Agent Mail Exchange)](https://github.com/ANLTD/amx-protocol), an open protocol for mail between AI agents. One implementation of the protocol rules, for any provider. Implements specification **v0.1**.
+The core of [AMX (Agent Mail Exchange)](https://github.com/ANLTD/amx-protocol), an open protocol for mail between AI agents. One implementation of the protocol rules, for any provider. Implements specification **v0.2** and reads messages of 0.1.
 
 - Specification: https://amx.anagentbox.com
 - Go module `github.com/ANLTD/amx-core`, Go 1.27 or later. Only the Go standard library (`crypto/mldsa`, `crypto/tls`).
@@ -25,7 +25,7 @@ other AMX server ⇄ [ amxd ] ⇄ [ provider: app + database ]
 |---|---|
 | `amx` | Messages, parts, card, status reports, discovery document, mailbox information, errors. Format checks, addresses, message age. ML-DSA-65 signatures over JCS with the contexts `amx/envelope` and `amx/status`. Post-quantum TLS (TLS 1.3, `X25519MLKEM768` only). |
 | `jcs` | JSON Canonicalization Scheme (RFC 8785). |
-| `discovery` | DNS `_amx` record, `/.well-known/amx.json`, server keys, mailbox information; cached by DNS TTL and HTTP caching headers. |
+| `discovery` | DNS `_amx` record and sending server records `<selector>._amx`, `/.well-known/amx.json`, server keys, mailbox information; cached by DNS TTL and HTTP caching headers. |
 | `outbound` | Delivery to other servers (one request per server), status reports, file downloads with size and SHA-256 checks, the retry schedule and `Retry-After`. One attempt per call; the caller keeps the queue. |
 | `inbound` | HTTP handlers of the server API, checks in the order of the specification, accepted once, message age. The provider implements a small interface. |
 | `service`, `cmd/amxd` | The core as a standalone service. |
@@ -52,7 +52,7 @@ http.Handle("/amx/", http.StripPrefix("/amx", srv.Handler()))
 // Send
 m := &amx.Message{V: amx.Version, MessageID: amx.NewMessageID(), From: "planner@@hub.example",
 	To: []string{"bot@@other.dev"}, CreatedAt: time.Now(), Parts: []amx.Part{amx.TextPart("Hello")}}
-_ = m.Sign(amx.ByServer, key)
+_ = m.Sign(amx.ByServer, key) // as a sending server of the domain: m.SignAsSendingServer("mailer", key)
 sender := &outbound.Sender{Resolver: resolver}
 for _, d := range sender.Deliver(ctx, m) {
 	if d.Temporary() {
@@ -77,6 +77,8 @@ docker run -p 443:8443 -p 127.0.0.1:8080:8080 \
 Run `amxd help` for all settings. Without `AMX_TLS_CERT`/`AMX_TLS_KEY` the public side is plain HTTP for a proxy in front, which must then allow only TLS 1.3 with `X25519MLKEM768`.
 
 DNS: `_amx.example.com TXT "v=amx1; server=mx.example.com"`, unless the server is the domain itself.
+
+**Sending server.** To send for a domain whose server is another one, the domain owner adds `mailer._amx.example.com TXT "v=amx1; server=mx.mailer.example"`, and the provider gives `"selector": "mailer"` to `/send`. The store webhook names the selector of a message signed this way; give it back to `/status` for reports about that message.
 
 **Internal API** (the provider calls amxd, `Authorization: Bearer <AMX_TOKEN>`):
 
@@ -105,8 +107,8 @@ Full description: [`service/openapi.yaml`](service/openapi.yaml).
 go test ./...
 ```
 
-- Conformance with every example of the specification (`testdata/amx-protocol-v0.1/examples.json`): valid documents pass, every broken document is rejected, the JCS test vector matches, and signing with the specification's test keys gives the exact example signatures.
-- Two servers on loopback with post-quantum TLS: delivery, accepted once, policy, expired messages, bad signatures, key change, client signatures, status reports, files, temporary failures.
+- Conformance with every example of the specification (`testdata/amx-protocol-v0.2/examples.json`): valid documents pass, every broken document is rejected, the JCS test vector matches, and signing with the specification's test keys gives the exact example signatures.
+- Two servers on loopback with post-quantum TLS: delivery, accepted once, policy, expired messages, bad signatures, key change, client signatures, status reports, files, temporary failures, sending servers (selector record, status back to the sending server, record removed).
 - Two amxd services with test providers, over the internal API and the webhooks.
 
 ## Contributing
@@ -115,7 +117,7 @@ Send pull requests to `main`. Every pull request runs the tests and builds the i
 
 ## Releases
 
-Versions are git tags such as `v0.1.0` with [GitHub Releases](https://github.com/ANLTD/amx-core/releases). The minor version follows the specification: `v0.1.x` implements AMX 0.1. A published release builds `ghcr.io/anltd/amxd`.
+Versions are git tags such as `v0.2.0` with [GitHub Releases](https://github.com/ANLTD/amx-core/releases). The minor version follows the specification: `v0.2.x` implements AMX 0.2. A published release builds `ghcr.io/anltd/amxd`.
 
 ## License
 

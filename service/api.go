@@ -73,6 +73,11 @@ func (a attempt) normalize(now time.Time) (int, time.Time) {
 type sendRequest struct {
 	Message    json.RawMessage `json:"message"`
 	Recipients []string        `json:"recipients"`
+	// Selector makes this service sign as a sending server of the domain
+	// of from (spec: Sending servers): the domain has the record
+	// <selector>._amx.<domain> pointing to this server. Empty: this
+	// service is the server of that domain.
+	Selector string `json:"selector"`
 	attempt
 }
 
@@ -120,7 +125,13 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request) {
 		if m.CreatedAt.IsZero() {
 			m.CreatedAt = now
 		}
-		if err := m.Sign(amx.ByServer, s.cfg.Key); err != nil {
+		var err error
+		if req.Selector != "" {
+			err = m.SignAsSendingServer(req.Selector, s.cfg.Key)
+		} else {
+			err = m.Sign(amx.ByServer, s.cfg.Key)
+		}
+		if err != nil {
 			fail(w, http.StatusBadRequest, amx.AsError(err))
 			return
 		}
@@ -189,6 +200,10 @@ type statusSendRequest struct {
 	// Sender is the from address (or domain) of the reported message:
 	// the report goes to the server of its domain.
 	Sender string `json:"sender"`
+	// Selector is the selector of the reported message (the store webhook
+	// gives it): the report goes to the sending server
+	// <selector>._amx.<domain> that signed it.
+	Selector string `json:"selector"`
 	attempt
 }
 
@@ -202,7 +217,7 @@ type statusSendAnswer struct {
 }
 
 // sendStatus signs a status report (unless it is signed) and sends it to
-// the server of the sender's domain.
+// the server that signed the reported message.
 func (s *Service) sendStatus(w http.ResponseWriter, r *http.Request) {
 	var req statusSendRequest
 	if !decode(w, r, &req) {
@@ -253,9 +268,15 @@ func (s *Service) sendStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, amx.Errorf(amx.ReasonSchemaInvalid, "sender: not an address or domain"))
 		return
 	}
+	if req.Selector != "" {
+		if err := amx.CheckSelector(req.Selector); err != nil {
+			fail(w, http.StatusBadRequest, amx.AsError(err))
+			return
+		}
+	}
 	n, first := req.attempt.normalize(now)
 	ans := statusSendAnswer{Report: b, Status: "sent", Attempt: n}
-	if e := s.sender.SendStatus(r.Context(), &rep, domain); e != nil {
+	if e := s.sender.SendStatus(r.Context(), &rep, domain, req.Selector); e != nil {
 		ans.Status, ans.Error = "rejected", toAPIError(e)
 		if e.Reason.Temporary() {
 			if next, ok := outbound.Retry(first, now, n, e.RetryAfter); ok {

@@ -151,10 +151,10 @@ func TestParseMessageErrors(t *testing.T) {
 		doc  string
 		want amx.Reason
 	}{
-		{"unknown version", strings.Replace(raw, `"v": "0.1"`, `"v": "0.2"`, 1), amx.ReasonVersionNotSupported},
+		{"unknown version", strings.Replace(raw, `"v": "0.2"`, `"v": "9.9"`, 1), amx.ReasonVersionNotSupported},
 		{"not JSON", `{`, amx.ReasonSchemaInvalid},
 		{"array", `[]`, amx.ReasonSchemaInvalid},
-		{"duplicate key", strings.Replace(raw, `"v": "0.1",`, `"v": "0.1", "v": "0.1",`, 1), amx.ReasonSchemaInvalid},
+		{"duplicate key", strings.Replace(raw, `"v": "0.2",`, `"v": "0.2", "v": "0.2",`, 1), amx.ReasonSchemaInvalid},
 		{"messageId not a UUID", strings.Replace(raw, `"0193c6f2-7a1b-7c3d-8e4f-5a6b7c8d9e04"`, `"m4"`, 1), amx.ReasonSchemaInvalid},
 		{"empty to", regexp.MustCompile(`"to": \[\s*"bot@@other.dev"\s*\]`).ReplaceAllString(raw, `"to": []`), amx.ReasonSchemaInvalid},
 		{"bad createdAt", strings.Replace(raw, `"2026-12-14T09:02:00.000Z"`, `"14 Dec 2026"`, 1), amx.ReasonSchemaInvalid},

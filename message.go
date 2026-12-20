@@ -12,11 +12,13 @@ import (
 )
 
 // Version is the version of the specification this package implements.
-const Version = "0.1"
+// New messages and status reports carry it.
+const Version = "0.2"
 
 // Versions lists the versions of the specification this package
-// understands, for amx in the discovery document.
-var Versions = []string{Version}
+// understands, for amx in the discovery document. 0.2 only adds to 0.1,
+// so messages of 0.1 are still read.
+var Versions = []string{"0.1", Version}
 
 // TaskState is an A2A task state (spec: Task state).
 type TaskState string

@@ -104,7 +104,7 @@ func (r *StatusReport) Sign(k SigningKey) error {
 	if err != nil {
 		return err
 	}
-	s, err := signDoc(doc, ContextStatus, ByServer, k)
+	s, err := signDoc(doc, ContextStatus, ByServer, "", k)
 	if err != nil {
 		return err
 	}

@@ -24,7 +24,7 @@ func TestContextSeparation(t *testing.T) {
 		context string
 		ok      bool
 	}{{ContextStatus, true}, {ContextEnvelope, false}, {"", false}} {
-		s, err := signDoc(doc, tt.context, ByServer, k)
+		s, err := signDoc(doc, tt.context, ByServer, "", k)
 		if err != nil {
 			t.Fatal(err)
 		}

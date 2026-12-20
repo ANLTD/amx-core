@@ -1,8 +1,8 @@
 package amx_test
 
 // Conformance tests against the examples of the specification:
-// testdata/amx-protocol-v0.1/examples.json, examples/examples.json of
-// github.com/ANLTD/amx-protocol at tag v0.1.
+// testdata/amx-protocol-v0.2/examples.json, examples/examples.json of
+// github.com/ANLTD/amx-protocol at tag v0.2.
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ import (
 	"github.com/ANLTD/amx-core/jcs"
 )
 
-const examplesPath = "testdata/amx-protocol-v0.1/examples.json"
+const examplesPath = "testdata/amx-protocol-v0.2/examples.json"
 
 type examples struct {
 	Envelopes map[string]json.RawMessage `json:"envelopes"`
@@ -44,7 +44,7 @@ func loadExamples(t *testing.T) *examples {
 	if err := json.Unmarshal(b, &ex); err != nil {
 		t.Fatal(err)
 	}
-	if len(ex.Envelopes) != 11 || len(ex.Other) != 8 || len(ex.Negative) != 23 {
+	if len(ex.Envelopes) != 12 || len(ex.Other) != 8 || len(ex.Negative) != 25 {
 		t.Fatalf("examples: got %d envelopes, %d other, %d negative", len(ex.Envelopes), len(ex.Other), len(ex.Negative))
 	}
 	return &ex
@@ -65,6 +65,9 @@ func testKey(t *testing.T, id, label string) amx.SigningKey {
 
 type testKeys struct {
 	hub, hubPrev, other, client amx.SigningKey
+	// mailer is the sending server of hub.example: the record
+	// mailer._amx.hub.example names mailer.example.
+	mailer amx.SigningKey
 }
 
 func keys(t *testing.T) testKeys {
@@ -73,6 +76,7 @@ func keys(t *testing.T) testKeys {
 		hubPrev: testKey(t, "k2026-06", "amx test hub.example k2026-06"),
 		other:   testKey(t, "k2026-12", "amx test other.dev k2026-12"),
 		client:  testKey(t, "c1", "amx test planner client c1"),
+		mailer:  testKey(t, "k2026-12", "amx test mailer.example k2026-12"),
 	}
 }
 
@@ -93,9 +97,13 @@ func public(t *testing.T, ks ...amx.SigningKey) []amx.PublicKey {
 	return out
 }
 
-// serverKey is the signing key of the server of the sender's domain.
-func (k testKeys) serverKey(from string) amx.SigningKey {
-	if amx.DomainOf(from) == "hub.example" {
+// serverKey is the signing key of the server that signed m: the sending
+// server its selector names, or the server of the sender's domain.
+func (k testKeys) serverKey(m *amx.Message) amx.SigningKey {
+	if m.ServerSelector() == "mailer" {
+		return k.mailer
+	}
+	if amx.DomainOf(m.From) == "hub.example" {
 		return k.hub
 	}
 	return k.other
@@ -158,7 +166,7 @@ func TestEnvelopes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server := k.serverKey(m.From)
+			server := k.serverKey(m)
 			if err := m.VerifyServer(public(t, server)); err != nil {
 				t.Errorf("server signature: %v", err)
 			}
@@ -184,16 +192,21 @@ func TestEnvelopes(t *testing.T) {
 			}
 			again.Sig = nil
 			for _, s := range m.Sig {
-				key := server
-				if s.By == amx.ByClient {
-					key = k.client
+				var err error
+				switch {
+				case s.By == amx.ByClient:
+					err = again.Sign(s.By, k.client)
+				case s.Selector != "":
+					err = again.SignAsSendingServer(s.Selector, server)
+				default:
+					err = again.Sign(s.By, server)
 				}
-				if err := again.Sign(s.By, key); err != nil {
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
 			for i := range m.Sig {
-				if !bytes.Equal(again.Sig[i].Value, m.Sig[i].Value) || again.Sig[i].KeyID != m.Sig[i].KeyID {
+				if !bytes.Equal(again.Sig[i].Value, m.Sig[i].Value) || again.Sig[i].KeyID != m.Sig[i].KeyID || again.Sig[i].Selector != m.Sig[i].Selector {
 					t.Errorf("signature %d (%s) differs from the example", i, m.Sig[i].By)
 				}
 			}
@@ -398,6 +411,12 @@ func TestNegativeOther(t *testing.T) {
 	}
 	delete(expired, "reason")
 	noReason, _ := json.Marshal(expired)
+	var stored map[string]any
+	if err := json.Unmarshal(ex.Other["POST /status (content_stored)"], &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored["sig"].([]any)[0].(map[string]any)["selector"] = "mailer"
+	withSelector, _ := json.Marshal(stored)
 
 	tests := []struct {
 		name  string
@@ -409,6 +428,7 @@ func TestNegativeOther(t *testing.T) {
 		{"tool inputSchema root not object", parseInbox, `{"address":"bot@@other.dev","clientKeys":[],"tools":[{"name":"x","inputSchema":{"type":"string"}}]}`},
 		{"old lowercase error body", parseError, `{"status":"rejected","code":"signature_invalid"}`},
 		{"content_expired without reason", parseStatus, string(noReason)},
+		{"status report signed with a selector", parseStatus, string(withSelector)},
 	}
 	for _, tt := range tests {
 		if err := tt.parse([]byte(tt.doc)); amx.ReasonOf(err) != amx.ReasonSchemaInvalid {

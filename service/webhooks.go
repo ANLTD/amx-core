@@ -57,6 +57,9 @@ type checkAnswer struct {
 type storeRequest struct {
 	Message    json.RawMessage `json:"message"`
 	Recipients []string        `json:"recipients"`
+	// Selector is the selector the server signature names, when a sending
+	// server signed the message. Send it back with status reports.
+	Selector string `json:"selector,omitempty"`
 }
 
 type statusRequest struct {
@@ -89,7 +92,7 @@ func (p *webhooks) Check(ctx context.Context, m *amx.Message) (*inbound.Check, e
 }
 
 func (p *webhooks) Store(ctx context.Context, m *amx.Message, recipients []string) error {
-	return p.call(ctx, http.MethodPost, "/store", storeRequest{Message: m.Raw(), Recipients: recipients}, nil)
+	return p.call(ctx, http.MethodPost, "/store", storeRequest{Message: m.Raw(), Recipients: recipients, Selector: m.ServerSelector()}, nil)
 }
 
 func (p *webhooks) Inbox(ctx context.Context, address string) (*amx.InboxInfo, error) {

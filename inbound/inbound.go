@@ -144,11 +144,13 @@ func (s *Server) Receive(ctx context.Context, body []byte) (*amx.DeliveryResults
 	if err != nil {
 		return nil, amx.AsError(err)
 	}
-	// 3. Server signature, with the keys of the server of the sender's domain.
+	// 3. Server signature, with the keys of the server of the sender's
+	// domain, or of the sending server its selector names.
 	if e := s.verifyServer(ctx, m); e != nil {
 		return nil, e
 	}
-	// 4. Client signature, with the client keys of the sender's mailbox.
+	// 4. Client signature, with the client keys of the sender's mailbox,
+	// asked from the same server.
 	if e := s.verifyClient(ctx, m); e != nil {
 		return nil, e
 	}
@@ -186,15 +188,15 @@ func (s *Server) Receive(ctx context.Context, body []byte) (*amx.DeliveryResults
 }
 
 func (s *Server) verifyServer(ctx context.Context, m *amx.Message) *amx.Error {
-	domain := amx.DomainOf(m.From)
-	srv, err := s.Resolver.Lookup(ctx, domain)
+	domain, selector := amx.DomainOf(m.From), m.ServerSelector()
+	srv, err := s.Resolver.Sender(ctx, domain, selector, false)
 	if err != nil {
 		return discoveryFailure(domain, err)
 	}
 	err = m.VerifyServer(srv.Keys)
 	if errors.Is(err, amx.ErrUnknownKey) {
 		// The sender may have changed keys: fetch its document again once.
-		if srv, err = s.Resolver.Refresh(ctx, domain); err != nil {
+		if srv, err = s.Resolver.Sender(ctx, domain, selector, true); err != nil {
 			return discoveryFailure(domain, err)
 		}
 		err = m.VerifyServer(srv.Keys)
@@ -210,7 +212,7 @@ func (s *Server) verifyClient(ctx context.Context, m *amx.Message) *amx.Error {
 		return nil
 	}
 	keys := func(force bool) ([]amx.PublicKey, *amx.Error) {
-		info, err := s.Resolver.Inbox(ctx, m.From, force)
+		info, err := s.Resolver.SenderInbox(ctx, m.From, m.ServerSelector(), force)
 		if err != nil {
 			var e *amx.Error
 			if errors.As(err, &e) {

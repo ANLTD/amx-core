@@ -136,14 +136,17 @@ func (s *Sender) deliver(ctx context.Context, body []byte, version string, recip
 	return results, nil
 }
 
-// SendStatus reports a delivery status to the server of the sender's
-// domain: POST /status (spec: Status reports). The report must be signed.
-func (s *Sender) SendStatus(ctx context.Context, r *amx.StatusReport, senderDomain string) *amx.Error {
+// SendStatus reports a delivery status to the server that signed the
+// reported message: POST /status (spec: Status reports). selector is the
+// one its server signature names (amx.Message.ServerSelector): "" for the
+// server of senderDomain, otherwise the sending server of
+// <selector>._amx.<senderDomain>. The report must be signed.
+func (s *Sender) SendStatus(ctx context.Context, r *amx.StatusReport, senderDomain, selector string) *amx.Error {
 	body, err := r.Bytes()
 	if err != nil {
 		return amx.Errorf(amx.ReasonSchemaInvalid, "%v", err)
 	}
-	srv, err := s.Resolver.Lookup(ctx, senderDomain)
+	srv, err := s.Resolver.Sender(ctx, senderDomain, selector, false)
 	if err != nil {
 		return discoveryError(err)
 	}

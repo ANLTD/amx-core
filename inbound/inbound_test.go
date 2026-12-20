@@ -236,7 +236,7 @@ func TestRejectWholeRequest(t *testing.T) {
 	}
 	v2 := signed(t, w.message(t, "planner@@hub.example", "bot@@other.dev"), w.hub.key)
 	raw, _ := v2.Bytes()
-	post("unknown version", bytes.Replace(raw, []byte(`"v":"0.1"`), []byte(`"v":"0.2"`), 1), amx.ReasonVersionNotSupported)
+	post("unknown version", bytes.Replace(raw, []byte(`"v":"0.2"`), []byte(`"v":"9.9"`), 1), amx.ReasonVersionNotSupported)
 	post("broken JSON", []byte(`{"v":"0.1",`), amx.ReasonSchemaInvalid)
 	post("too large", bytes.Repeat([]byte(" "), amx.MinMessageBytes+1), amx.ReasonTooLarge)
 	post("unknown sender domain", bytes.Replace(raw, []byte("planner@@hub.example"), []byte("planner@@nowhere.example"), 1), amx.ReasonSignatureInvalid)
@@ -334,7 +334,7 @@ func TestStatusReports(t *testing.T) {
 	if err := r.Sign(w.other.key); err != nil {
 		t.Fatal(err)
 	}
-	if e := w.other.sender.SendStatus(ctx, r, "hub.example"); e != nil {
+	if e := w.other.sender.SendStatus(ctx, r, "hub.example", ""); e != nil {
 		t.Fatal(e)
 	}
 	if len(w.hub.provider.Reports) != 1 || w.hub.provider.Reports[0].Status != amx.StatusContentStored {
@@ -346,7 +346,7 @@ func TestStatusReports(t *testing.T) {
 	if err := forged.Sign(w.hub.key); err != nil {
 		t.Fatal(err)
 	}
-	if e := w.other.sender.SendStatus(ctx, forged, "hub.example"); e == nil || e.Reason != amx.ReasonSignatureInvalid {
+	if e := w.other.sender.SendStatus(ctx, forged, "hub.example", ""); e == nil || e.Reason != amx.ReasonSignatureInvalid {
 		t.Errorf("forged report: %v", e)
 	}
 }
