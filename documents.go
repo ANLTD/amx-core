@@ -167,15 +167,21 @@ func ParseDeliveryResults(data []byte) (*DeliveryResults, error) {
 	return &d, nil
 }
 
-// parseChecked reads data, checks it with check and decodes it into v.
-func parseChecked(data []byte, v any, check func(*validator, object)) error {
+// checkDoc reads data as a JSON object and checks its format with check.
+// Errors are *Error.
+func checkDoc(data []byte, check func(*validator, object)) error {
 	o, err := parseObject(data)
 	if err != nil {
 		return err
 	}
 	val := &validator{}
 	check(val, o)
-	if err := val.err(); err != nil {
+	return val.err()
+}
+
+// parseChecked checks data with check and decodes it into v.
+func parseChecked(data []byte, v any, check func(*validator, object)) error {
+	if err := checkDoc(data, check); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(data, v); err != nil {

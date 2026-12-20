@@ -3,7 +3,6 @@ package amx
 import (
 	"bytes"
 	"encoding/json"
-	"slices"
 	"time"
 )
 
@@ -50,7 +49,7 @@ type wireStatus struct {
 	Sig       []Signature    `json:"sig,omitempty"`
 }
 
-var statusFields = []string{"v", "messageId", "recipient", "status", "at", "reason", "sig"}
+var statusFields = jsonFields[wireStatus]()
 
 // MarshalJSON writes the report, with Extra fields.
 func (r *StatusReport) MarshalJSON() ([]byte, error) {
@@ -73,16 +72,7 @@ func (r *StatusReport) Bytes() ([]byte, error) {
 // ParseStatusReport reads a status report and checks its version and
 // format. Errors are *Error.
 func ParseStatusReport(data []byte) (*StatusReport, error) {
-	o, err := parseObject(data)
-	if err != nil {
-		return nil, err
-	}
-	if v, ok := o["v"].(string); ok && !slices.Contains(Versions, v) {
-		return nil, Errorf(ReasonVersionNotSupported, "version %q is not supported", v)
-	}
-	val := &validator{}
-	val.statusReport(o)
-	if err := val.err(); err != nil {
+	if err := checkDoc(data, (*validator).statusReport); err != nil {
 		return nil, err
 	}
 	var w wireStatus
@@ -91,7 +81,10 @@ func ParseStatusReport(data []byte) (*StatusReport, error) {
 	}
 	r := &StatusReport{V: w.V, MessageID: w.MessageID, Recipient: w.Recipient, Status: w.Status,
 		Reason: w.Reason, Sig: w.Sig, raw: bytes.Clone(data)}
-	r.At, _ = time.Parse(time.RFC3339Nano, w.At)
+	var err error
+	if r.At, err = parseTime(w.At); err != nil {
+		return nil, Errorf(ReasonSchemaInvalid, "%v", err)
+	}
 	if r.Extra, err = extraFields(data, statusFields); err != nil {
 		return nil, Errorf(ReasonSchemaInvalid, "%v", err)
 	}

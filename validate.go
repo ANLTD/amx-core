@@ -33,7 +33,13 @@ func parseObject(data []byte) (object, error) {
 	return o, nil
 }
 
-type validator struct{ errs []string }
+// validator collects the problems of one document. A version this package
+// does not know is its own error (VERSION_NOT_SUPPORTED) and wins over
+// format problems, as in the spec's "Verifying a message".
+type validator struct {
+	errs        []string
+	unsupported *Error
+}
 
 func (v *validator) fail(path, format string, a ...any) {
 	if path != "" {
@@ -42,8 +48,12 @@ func (v *validator) fail(path, format string, a ...any) {
 	v.errs = append(v.errs, fmt.Sprintf(format, a...))
 }
 
-// err returns the first problem as SCHEMA_INVALID, or nil.
+// err returns VERSION_NOT_SUPPORTED, else the first problem as
+// SCHEMA_INVALID, or nil.
 func (v *validator) err() error {
+	if v.unsupported != nil {
+		return v.unsupported
+	}
 	if len(v.errs) == 0 {
 		return nil
 	}
@@ -220,9 +230,10 @@ func CheckExtensionName(s string) error {
 	return nil
 }
 
-func (v *validator) versionField(o object, key, path string) {
-	if s, ok := v.str(o, key, path, true); ok && !versionRe.MatchString(s) {
-		v.fail(join(path, key), "invalid version %q", s)
+// version checks the version field "v" of a message or status report.
+func (v *validator) version(o object) {
+	if s, ok := v.str(o, "v", "", true); ok && !slices.Contains(Versions, s) {
+		v.unsupported = Errorf(ReasonVersionNotSupported, "version %q is not supported", s)
 	}
 }
 
@@ -245,7 +256,7 @@ func (v *validator) extensions(o object, key, path string) {
 
 // envelope checks a message (spec: Messages).
 func (v *validator) envelope(o object) {
-	v.versionField(o, "v", "")
+	v.version(o)
 	if id, ok := v.str(o, "messageId", "", true); ok && !uuidRe.MatchString(id) {
 		v.fail("messageId", "not a UUID")
 	}
@@ -428,7 +439,7 @@ func (v *validator) signatures(o object, needServer, envelope bool) {
 
 // statusReport checks a status report (spec: Status reports).
 func (v *validator) statusReport(o object) {
-	v.versionField(o, "v", "")
+	v.version(o)
 	v.str(o, "messageId", "", true)
 	v.addressField(o, "recipient", "", true)
 	st, _ := v.enum(o, "status", "", true, deliveryStatuses...)

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 )
 
@@ -266,20 +265,7 @@ type wireMessage struct {
 	Sig                 []Signature                `json:"sig,omitempty"`
 }
 
-var messageFields = []string{"v", "messageId", "from", "to", "createdAt", "card", "inReplyTo", "taskState",
-	"tool", "extensions", "metadata", "replyBy", "expiresAt", "filesAvailableUntil", "parts", "sig"}
-
-// TimeFormat is how this package writes times: RFC 3339 in UTC with
-// milliseconds, as in the specification's examples.
-const TimeFormat = "2006-01-02T15:04:05.000Z07:00"
-
-// FormatTime writes t in TimeFormat, in UTC. The zero time gives "".
-func FormatTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(TimeFormat)
-}
+var messageFields = jsonFields[wireMessage]()
 
 // MarshalJSON writes the message, with Extra fields.
 func (m *Message) MarshalJSON() ([]byte, error) {
@@ -311,104 +297,15 @@ func (m *Message) Bytes() ([]byte, error) {
 // (SCHEMA_INVALID). The size limit (TOO_LARGE) is the caller's, since it
 // applies before the body is read. Errors are *Error.
 func ParseMessage(data []byte) (*Message, error) {
-	o, err := parseObject(data)
-	if err != nil {
+	if err := checkDoc(data, (*validator).envelope); err != nil {
 		return nil, err
 	}
-	if v, ok := o["v"].(string); ok && !slices.Contains(Versions, v) {
-		return nil, Errorf(ReasonVersionNotSupported, "version %q is not supported", v)
-	}
-	val := &validator{}
-	val.envelope(o)
-	if err := val.err(); err != nil {
-		return nil, err
-	}
-	var w wireMessage
-	if err := json.Unmarshal(data, &w); err != nil {
-		return nil, Errorf(ReasonSchemaInvalid, "%v", err)
-	}
-	m := &Message{
-		V: w.V, MessageID: w.MessageID, From: w.From, To: w.To, Card: w.Card, InReplyTo: w.InReplyTo,
-		TaskState: w.TaskState, Tool: w.Tool, Extensions: w.Extensions, Metadata: w.Metadata,
-		Parts: w.Parts, Sig: w.Sig, raw: bytes.Clone(data),
-	}
-	m.CreatedAt, _ = time.Parse(time.RFC3339Nano, w.CreatedAt)
-	m.ReplyBy = parseOptionalTime(w.ReplyBy)
-	m.ExpiresAt = parseOptionalTime(w.ExpiresAt)
-	m.FilesAvailableUntil = parseOptionalTime(w.FilesAvailableUntil)
-	m.Extra, err = extraFields(data, messageFields)
+	m, err := DecodeMessage(data)
 	if err != nil {
 		return nil, Errorf(ReasonSchemaInvalid, "%v", err)
 	}
+	m.raw = bytes.Clone(data)
 	return m, nil
-}
-
-// Validate checks a message built in code, as ParseMessage checks a
-// received one.
-func (m *Message) Validate() error {
-	b, err := m.Bytes()
-	if err != nil {
-		return err
-	}
-	_, err = ParseMessage(b)
-	return err
-}
-
-func parseOptionalTime(s string) time.Time {
-	if s == "" {
-		return time.Time{}
-	}
-	t, _ := time.Parse(time.RFC3339Nano, s)
-	return t
-}
-
-// marshal is json.Marshal without HTML escaping.
-func marshal(v any) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
-}
-
-// marshalWithExtra marshals w and adds the extra fields that are not
-// among known.
-func marshalWithExtra(w any, extra map[string]json.RawMessage, known []string) ([]byte, error) {
-	b, err := marshal(w)
-	if err != nil || len(extra) == 0 {
-		return b, err
-	}
-	var o map[string]json.RawMessage
-	if err := json.Unmarshal(b, &o); err != nil {
-		return nil, err
-	}
-	for k, v := range extra {
-		if !slices.Contains(known, k) {
-			o[k] = v
-		}
-	}
-	return marshal(o)
-}
-
-// extraFields returns the top-level fields of data that are not known.
-func extraFields(data []byte, known []string) (map[string]json.RawMessage, error) {
-	var o map[string]json.RawMessage
-	if err := json.Unmarshal(data, &o); err != nil {
-		return nil, err
-	}
-	var extra map[string]json.RawMessage
-	for k, v := range o {
-		if slices.Contains(known, k) {
-			continue
-		}
-		if extra == nil {
-			extra = map[string]json.RawMessage{}
-		}
-		extra[k] = v
-	}
-	return extra, nil
 }
 
 // DecodeMessage reads a message without checking it, for a message that
@@ -424,25 +321,34 @@ func DecodeMessage(data []byte) (*Message, error) {
 		TaskState: w.TaskState, Tool: w.Tool, Extensions: w.Extensions, Metadata: w.Metadata,
 		Parts: w.Parts, Sig: w.Sig,
 	}
-	for _, f := range []struct {
-		s string
-		t *time.Time
-	}{{w.CreatedAt, &m.CreatedAt}, {w.ReplyBy, &m.ReplyBy}, {w.ExpiresAt, &m.ExpiresAt}, {w.FilesAvailableUntil, &m.FilesAvailableUntil}} {
-		if f.s == "" {
-			continue
-		}
-		t, err := time.Parse(time.RFC3339Nano, f.s)
-		if err != nil {
-			return nil, fmt.Errorf("amx: invalid time %q", f.s)
-		}
-		*f.t = t
-	}
-	extra, err := extraFields(data, messageFields)
-	if err != nil {
+	var err error
+	if m.CreatedAt, err = parseTime(w.CreatedAt); err != nil {
 		return nil, err
 	}
-	m.Extra = extra
+	if m.ReplyBy, err = parseTime(w.ReplyBy); err != nil {
+		return nil, err
+	}
+	if m.ExpiresAt, err = parseTime(w.ExpiresAt); err != nil {
+		return nil, err
+	}
+	if m.FilesAvailableUntil, err = parseTime(w.FilesAvailableUntil); err != nil {
+		return nil, err
+	}
+	if m.Extra, err = extraFields(data, messageFields); err != nil {
+		return nil, err
+	}
 	return m, nil
+}
+
+// Validate checks a message built in code, as ParseMessage checks a
+// received one.
+func (m *Message) Validate() error {
+	b, err := m.Bytes()
+	if err != nil {
+		return err
+	}
+	_, err = ParseMessage(b)
+	return err
 }
 
 // NewMessageID returns a new random message ID: a UUID version 7
