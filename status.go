@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"time"
+
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 // DeliveryStatus is the status in a status report (spec: Status reports).
@@ -66,7 +68,7 @@ func (r *StatusReport) Bytes() ([]byte, error) {
 	if r.raw != nil {
 		return r.raw, nil
 	}
-	return marshal(r)
+	return jsonio.Marshal(r)
 }
 
 // ParseStatusReport reads a status report and checks its version and
@@ -93,7 +95,7 @@ func ParseStatusReport(data []byte) (*StatusReport, error) {
 
 // Sign adds the recipient server's signature with context amx/status.
 func (r *StatusReport) Sign(k SigningKey) error {
-	doc, err := marshal(r)
+	doc, err := jsonio.Marshal(r)
 	if err != nil {
 		return err
 	}

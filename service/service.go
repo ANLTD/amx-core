@@ -27,6 +27,7 @@ import (
 	amx "github.com/ANLTD/amx-core"
 	"github.com/ANLTD/amx-core/discovery"
 	"github.com/ANLTD/amx-core/inbound"
+	"github.com/ANLTD/amx-core/internal/jsonio"
 	"github.com/ANLTD/amx-core/outbound"
 )
 
@@ -127,7 +128,7 @@ func New(cfg Config) (*Service, error) {
 		doc.Keys = append(doc.Keys, k)
 	}
 	// Check the document as another server will.
-	b, err := marshal(doc)
+	b, err := jsonio.Marshal(doc)
 	if err != nil {
 		return nil, err
 	}
@@ -164,14 +165,14 @@ func (s *Service) PublicHandler() http.Handler {
 func (s *Service) InternalHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "amx": amx.Versions})
+		jsonio.Write(w, http.StatusOK, map[string]any{"ok": true, "amx": amx.Versions})
 	})
 	mux.Handle("POST /send", s.auth(s.send))
 	mux.Handle("POST /status", s.auth(s.sendStatus))
 	mux.Handle("POST /files/fetch", s.auth(s.fetchFile))
 	mux.Handle("GET /inboxes/{address}", s.auth(s.inbox))
 	mux.Handle("GET /discovery", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.doc)
+		jsonio.Write(w, http.StatusOK, s.doc)
 	}))
 	return mux
 }

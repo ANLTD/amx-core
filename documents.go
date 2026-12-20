@@ -2,6 +2,8 @@ package amx
 
 import (
 	"encoding/json"
+
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 // Minimum limits every server accepts (spec: Limits).
@@ -94,7 +96,7 @@ func (i InboxInfo) MarshalJSON() ([]byte, error) {
 	if i.ClientKeys == nil {
 		i.ClientKeys = []ClientKey{}
 	}
-	return marshal(plain(i))
+	return jsonio.Marshal(plain(i))
 }
 
 // ParseInboxInfo reads the answer of GET /inboxes/{address} and checks
@@ -154,7 +156,7 @@ func (d DeliveryResults) MarshalJSON() ([]byte, error) {
 	if d.Results == nil {
 		d.Results = []Result{}
 	}
-	return marshal(plain(d))
+	return jsonio.Marshal(plain(d))
 }
 
 // ParseDeliveryResults reads the 200 answer of POST /messages and checks

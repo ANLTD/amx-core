@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/ANLTD/amx-core/internal/jsonio"
 	"github.com/ANLTD/amx-core/jcs"
 )
 
@@ -206,7 +207,7 @@ func (m *Message) SignAsSendingServer(selector string, k SigningKey) error {
 }
 
 func (m *Message) sign(by SignerRole, selector string, k SigningKey) error {
-	doc, err := marshal(m)
+	doc, err := jsonio.Marshal(m)
 	if err != nil {
 		return err
 	}

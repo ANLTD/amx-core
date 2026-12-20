@@ -12,6 +12,7 @@ import (
 	amx "github.com/ANLTD/amx-core"
 	"github.com/ANLTD/amx-core/discovery"
 	"github.com/ANLTD/amx-core/inbound"
+	"github.com/ANLTD/amx-core/internal/jsonio"
 	"github.com/ANLTD/amx-core/outbound"
 )
 
@@ -139,7 +140,7 @@ func (p *webhooks) Status(ctx context.Context, r *amx.StatusReport) error {
 func (p *webhooks) request(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var rd io.Reader
 	if body != nil {
-		b, err := marshal(body)
+		b, err := jsonio.Marshal(body)
 		if err != nil {
 			return nil, err
 		}

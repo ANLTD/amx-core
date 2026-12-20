@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,7 @@ import (
 
 	amx "github.com/ANLTD/amx-core"
 	"github.com/ANLTD/amx-core/discovery"
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 const maxRequestBytes = 8 << 20
@@ -22,7 +22,7 @@ func (s *Service) auth(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeJSON(w, http.StatusUnauthorized, errorBody{Error: &apiError{Reason: "UNAUTHORIZED", Message: "wrong or missing token"}})
+			jsonio.Write(w, http.StatusUnauthorized, errorBody{Error: &apiError{Reason: "UNAUTHORIZED", Message: "wrong or missing token"}})
 			return
 		}
 		h(w, r)
@@ -40,7 +40,7 @@ func fail(w http.ResponseWriter, code int, e *amx.Error) {
 		code = http.StatusServiceUnavailable
 		w.Header().Set("Retry-After", strconv.Itoa(max(int(e.RetryAfter/time.Second), 1)))
 	}
-	writeJSON(w, code, errorBody{Error: toAPIError(e)})
+	jsonio.Write(w, code, errorBody{Error: toAPIError(e)})
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -98,7 +98,7 @@ func (s *Service) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deliveries := s.sender.Deliver(r.Context(), m, req.Recipients...)
-	writeJSON(w, http.StatusOK, sendAnswerFor(m.Raw(), deliveries, req.attempt, now))
+	jsonio.Write(w, http.StatusOK, sendAnswerFor(m.Raw(), deliveries, req.attempt, now))
 }
 
 type statusSendRequest struct {
@@ -142,7 +142,7 @@ func (s *Service) sendStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e := s.sender.SendStatus(r.Context(), rep, domain, req.Selector)
-	writeJSON(w, http.StatusOK, statusAnswerFor(rep.Raw(), e, req.attempt, now))
+	jsonio.Write(w, http.StatusOK, statusAnswerFor(rep.Raw(), e, req.attempt, now))
 }
 
 type fetchRequest struct {
@@ -211,26 +211,5 @@ func (s *Service) inbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, amx.Errorf(amx.ReasonUnknownRecipient, "%v", err))
 		return
 	}
-	writeJSON(w, http.StatusOK, info)
-}
-
-func marshal(v any) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
-}
-
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	b, err := marshal(v)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_, _ = w.Write(append(b, '\n'))
+	jsonio.Write(w, http.StatusOK, info)
 }

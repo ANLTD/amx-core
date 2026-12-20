@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 // Version is the version of the specification this package implements.
@@ -136,7 +138,7 @@ func FilePart(url, sha256 string, size int64, mediaType, filename string) Part {
 
 // DataPart returns a data part with v encoded as JSON.
 func DataPart(v any, mediaType string) (Part, error) {
-	b, err := marshal(v)
+	b, err := jsonio.Marshal(v)
 	if err != nil {
 		return Part{}, err
 	}
@@ -192,7 +194,7 @@ func (p Part) MarshalJSON() ([]byte, error) {
 		}
 		o["metadata"] = md
 	}
-	return marshal(o)
+	return jsonio.Marshal(o)
 }
 
 // UnmarshalJSON reads a part. It does not check it; ParseMessage does.
@@ -289,7 +291,7 @@ func (m *Message) Bytes() ([]byte, error) {
 	if m.raw != nil {
 		return m.raw, nil
 	}
-	return marshal(m)
+	return jsonio.Marshal(m)
 }
 
 // ParseMessage reads a message and checks it, in the first two steps of

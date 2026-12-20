@@ -1,13 +1,14 @@
 package amx
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 // TimeFormat is how this package writes times: RFC 3339 in UTC with
@@ -48,21 +49,10 @@ func jsonFields[T any]() []string {
 	return names
 }
 
-// marshal is json.Marshal without HTML escaping.
-func marshal(v any) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
-}
-
 // marshalWithExtra marshals w and adds the extra fields that are not
 // among known.
 func marshalWithExtra(w any, extra map[string]json.RawMessage, known []string) ([]byte, error) {
-	b, err := marshal(w)
+	b, err := jsonio.Marshal(w)
 	if err != nil || len(extra) == 0 {
 		return b, err
 	}
@@ -75,7 +65,7 @@ func marshalWithExtra(w any, extra map[string]json.RawMessage, known []string) (
 			o[k] = v
 		}
 	}
-	return marshal(o)
+	return jsonio.Marshal(o)
 }
 
 // extraFields returns the top-level fields of data that are not known.

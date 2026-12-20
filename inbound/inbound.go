@@ -6,7 +6,6 @@ package inbound
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -16,6 +15,7 @@ import (
 
 	amx "github.com/ANLTD/amx-core"
 	"github.com/ANLTD/amx-core/discovery"
+	"github.com/ANLTD/amx-core/internal/jsonio"
 )
 
 // Provider is what the server that embeds this package does: it knows its
@@ -115,7 +115,7 @@ func (s *Server) WellKnownHandler() http.Handler {
 			return
 		}
 		w.Header().Set("Cache-Control", "max-age=3600")
-		writeJSON(w, http.StatusOK, s.Discovery)
+		jsonio.Write(w, http.StatusOK, s.Discovery)
 	})
 }
 
@@ -272,28 +272,28 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			writeError(w, amx.Errorf(amx.ReasonTooLarge, "message is larger than %d bytes", limit))
+			WriteError(w, amx.Errorf(amx.ReasonTooLarge, "message is larger than %d bytes", limit))
 			return
 		}
-		writeError(w, amx.Errorf(amx.ReasonSchemaInvalid, "cannot read the body: %v", err))
+		WriteError(w, amx.Errorf(amx.ReasonSchemaInvalid, "cannot read the body: %v", err))
 		return
 	}
 	res, e := s.Receive(r.Context(), body)
 	if e != nil {
-		writeError(w, e)
+		WriteError(w, e)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	jsonio.Write(w, http.StatusOK, res)
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxStatusBytes))
 	if err != nil {
-		writeError(w, amx.Errorf(amx.ReasonSchemaInvalid, "status report too large or unreadable"))
+		WriteError(w, amx.Errorf(amx.ReasonSchemaInvalid, "status report too large or unreadable"))
 		return
 	}
 	if e := s.ReceiveStatus(r.Context(), body); e != nil {
-		writeError(w, e)
+		WriteError(w, e)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -330,7 +330,7 @@ func (s *Server) ReceiveStatus(ctx context.Context, body []byte) *amx.Error {
 func (s *Server) files(w http.ResponseWriter, r *http.Request) {
 	f, err := s.Provider.File(r.Context(), r.PathValue("id"))
 	if err != nil {
-		writeError(w, s.providerError("file", err))
+		WriteError(w, s.providerError("file", err))
 		return
 	}
 	defer f.Body.Close()
@@ -352,23 +352,21 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request) {
 func (s *Server) inboxes(w http.ResponseWriter, r *http.Request) {
 	addr := r.PathValue("address")
 	if _, err := amx.ParseAddress(addr); err != nil {
-		writeError(w, amx.Errorf(amx.ReasonUnknownRecipient, "no such mailbox"))
+		WriteError(w, amx.Errorf(amx.ReasonUnknownRecipient, "no such mailbox"))
 		return
 	}
 	info, err := s.Provider.Inbox(r.Context(), addr)
 	if err != nil {
-		writeError(w, s.providerError("inbox", err))
+		WriteError(w, s.providerError("inbox", err))
 		return
 	}
 	w.Header().Set("Cache-Control", "max-age=300")
-	writeJSON(w, http.StatusOK, info)
+	jsonio.Write(w, http.StatusOK, info)
 }
 
 // WriteError writes an AMX error answer, with Retry-After for temporary
 // errors.
-func WriteError(w http.ResponseWriter, e *amx.Error) { writeError(w, e) }
-
-func writeError(w http.ResponseWriter, e *amx.Error) {
+func WriteError(w http.ResponseWriter, e *amx.Error) {
 	if e.Reason.Temporary() {
 		retry := e.RetryAfter
 		if retry <= 0 {
@@ -380,13 +378,5 @@ func writeError(w http.ResponseWriter, e *amx.Error) {
 	if code == 0 {
 		code = http.StatusBadRequest
 	}
-	writeJSON(w, code, e.Body())
-}
-
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+	jsonio.Write(w, code, e.Body())
 }
