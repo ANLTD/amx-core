@@ -118,7 +118,7 @@ Send pull requests to `main`. Every pull request runs the tests and builds the i
 
 ## Releases
 
-Versions are git tags such as `v0.2.0` with [GitHub Releases](https://github.com/ANLTD/amx-core/releases). The minor version follows the specification: `v0.2.x` implements AMX 0.2. A published release builds `ghcr.io/anltd/amxd`.
+Versions are git tags such as `v0.2.0` with [GitHub Releases](https://github.com/ANLTD/amx-core/releases). The minor version follows the specification: `v0.2.x` implements AMX 0.2. A published release builds the image `ghcr.io/anltd/amxd` and attaches the programs `amxd-linux-amd64` and `amxd-linux-arm64` with `SHA256SUMS`, to run amxd without Docker.
 
 ## License
 
